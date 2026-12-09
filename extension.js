@@ -1,0 +1,801 @@
+"use strict";
+
+const vscode = require("vscode");
+const cp = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const CONFIG_REL_PATH = path.join(".vscode", "branchdeck.json");
+const GLOBAL_CONFIG_PATH = path.join(os.homedir(), ".config", "branchdeck", "projects.json");
+const STASH_PREFIX = "branchdeck:";
+const GIT_TIMEOUT_MS = 60000;
+const DISCOVERY_DEPTH = 2;
+const SKIP_DIRS = new Set(["node_modules", "env", "venv", "__pycache__"]);
+const IN_PROGRESS_MARKERS = [
+  ["MERGE_HEAD", "merge"],
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+];
+
+let output;
+let statusItem;
+let refreshTimer;
+let switching = false;
+let configWatcher;
+let configWatcherPath;
+let headWatchers = [];
+let headWatcherKey = "";
+
+/* ------------------------------------------------------------------ */
+/* Activation                                                          */
+/* ------------------------------------------------------------------ */
+
+/** @param {vscode.ExtensionContext} context */
+function activate(context) {
+  output = vscode.window.createOutputChannel("BranchDeck");
+
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusItem.command = "branchdeck.pick";
+  statusItem.text = "$(layers) BranchDeck";
+  statusItem.show();
+
+  const workspaceConfigWatcher = vscode.workspace.createFileSystemWatcher(
+    "**/.vscode/branchdeck.json",
+  );
+  workspaceConfigWatcher.onDidCreate(scheduleRefresh);
+  workspaceConfigWatcher.onDidChange(scheduleRefresh);
+  workspaceConfigWatcher.onDidDelete(scheduleRefresh);
+
+  context.subscriptions.push(
+    output,
+    statusItem,
+    workspaceConfigWatcher,
+    vscode.commands.registerCommand("branchdeck.pick", pickProject),
+    vscode.commands.registerCommand("branchdeck.saveCurrent", saveCurrentAsProject),
+    vscode.commands.registerCommand("branchdeck.openConfig", openConfig),
+    vscode.commands.registerCommand("branchdeck.refresh", refreshStatus),
+    vscode.window.onDidChangeWindowState((state) => state.focused && scheduleRefresh()),
+    vscode.workspace.onDidChangeWorkspaceFolders(scheduleRefresh),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("branchdeck")) scheduleRefresh();
+    }),
+    { dispose: disposeDynamicWatchers },
+  );
+
+  refreshStatus();
+}
+
+function deactivate() {
+  disposeDynamicWatchers();
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function log(message) {
+  output.appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+}
+
+function expandHome(filePath) {
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/")) return path.join(os.homedir(), filePath.slice(2));
+  return filePath;
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Run a git command. Never rejects: the result carries ok/stdout/stderr.
+ * Read-only calls are logged only when they fail, to keep the output channel readable.
+ */
+function git(cwd, args, { logAlways = false } = {}) {
+  return new Promise((resolve) => {
+    const options = {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    };
+    cp.execFile("git", args, options, (error, stdout, stderr) => {
+      const result = {
+        ok: !error,
+        stdout: String(stdout || "").trim(),
+        stderr: String(stderr || "").trim() || (error ? error.message : ""),
+      };
+      if (logAlways || !result.ok) {
+        log(`${path.basename(cwd)}$ git ${args.join(" ")} -> ${result.ok ? "ok" : "FAILED"}`);
+        const detail = result.ok ? result.stdout : result.stderr;
+        if (detail) log(detail.replace(/^/gm, "    "));
+      }
+      resolve(result);
+    });
+  });
+}
+
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshStatus, 300);
+}
+
+/* ------------------------------------------------------------------ */
+/* Config                                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Find the config file. Order: setting, workspace .vscode/, global fallback.
+ * @returns {{ file: string, baseDir: string } | null}
+ */
+function locateConfig() {
+  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
+  if (setting && setting.trim()) {
+    const file = path.resolve(expandHome(setting.trim()));
+    return { file, baseDir: path.dirname(file) };
+  }
+  for (const folder of vscode.workspace.workspaceFolders || []) {
+    const file = path.join(folder.uri.fsPath, CONFIG_REL_PATH);
+    if (fs.existsSync(file)) return { file, baseDir: folder.uri.fsPath };
+  }
+  if (fs.existsSync(GLOBAL_CONFIG_PATH)) {
+    return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
+  }
+  return null;
+}
+
+/** Where a new config is created when none exists yet. */
+function defaultConfigLocation() {
+  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
+  if (setting && setting.trim()) {
+    const file = path.resolve(expandHome(setting.trim()));
+    return { file, baseDir: path.dirname(file) };
+  }
+  const folder = (vscode.workspace.workspaceFolders || [])[0];
+  if (folder) {
+    return { file: path.join(folder.uri.fsPath, CONFIG_REL_PATH), baseDir: folder.uri.fsPath };
+  }
+  return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
+}
+
+/**
+ * Load and validate the config. Returns null when no config exists; throws on invalid JSON.
+ */
+function loadConfig() {
+  const location = locateConfig();
+  if (!location || !fs.existsSync(location.file)) return null;
+
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(location.file, "utf8"));
+  } catch (error) {
+    throw new Error(`Cannot parse ${location.file}: ${error.message}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`${location.file} must contain a JSON object.`);
+  }
+
+  const projects = raw.projects || {};
+  if (typeof projects !== "object" || Array.isArray(projects)) {
+    throw new Error(`"projects" in ${location.file} must be an object.`);
+  }
+  for (const [name, branches] of Object.entries(projects)) {
+    const valid =
+      branches &&
+      typeof branches === "object" &&
+      !Array.isArray(branches) &&
+      Object.values(branches).every((branch) => typeof branch === "string" && branch.trim());
+    if (!valid) {
+      throw new Error(`Project "${name}" must map repo paths to branch names.`);
+    }
+  }
+
+  const root = path.resolve(location.baseDir, expandHome(raw.root || "."));
+  const listedRepos = Array.isArray(raw.repos) ? raw.repos.map(String) : discoverRepos(root);
+  const projectRepos = Object.values(projects).flatMap((branches) => Object.keys(branches));
+  const repos = [...new Set([...listedRepos, ...projectRepos])];
+
+  return { ...location, raw, root, repos, projects };
+}
+
+function writeConfig(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+}
+
+/** Find git repositories under root, up to DISCOVERY_DEPTH levels deep. */
+function discoverRepos(root) {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (fs.existsSync(path.join(dir, ".git"))) {
+      found.push(path.relative(root, dir) || ".");
+      return;
+    }
+    if (depth >= DISCOVERY_DEPTH) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
+      walk(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  walk(root, 0);
+  return found.sort();
+}
+
+/* ------------------------------------------------------------------ */
+/* Repo state                                                          */
+/* ------------------------------------------------------------------ */
+
+/** Current branch (or detached SHA) of a repo. */
+async function readHead(repoPath) {
+  const symbolic = await git(repoPath, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  if (symbolic.ok && symbolic.stdout) return { name: symbolic.stdout, detached: false };
+  const sha = await git(repoPath, ["rev-parse", "HEAD"]);
+  return { name: sha.ok ? sha.stdout : "", detached: true };
+}
+
+async function countChanges(repoPath) {
+  const status = await git(repoPath, ["status", "--porcelain", "--untracked-files=no"]);
+  return status.ok && status.stdout ? status.stdout.split("\n").length : 0;
+}
+
+/** Read branch, dirty count and git dir of one repo. */
+async function readRepoState(root, repo) {
+  const repoPath = path.resolve(root, repo);
+  if (!fs.existsSync(repoPath)) return { repo, repoPath, missing: true };
+  const gitDir = await git(repoPath, ["rev-parse", "--absolute-git-dir"]);
+  if (!gitDir.ok) return { repo, repoPath, missing: true };
+  const [head, dirty] = await Promise.all([readHead(repoPath), countChanges(repoPath)]);
+  return {
+    repo,
+    repoPath,
+    gitDir: gitDir.stdout,
+    branch: head.detached ? null : head.name,
+    head: head.name,
+    detached: head.detached,
+    dirty,
+  };
+}
+
+async function readStates(cfg) {
+  const states = await Promise.all(cfg.repos.map((repo) => readRepoState(cfg.root, repo)));
+  return Object.fromEntries(states.map((state) => [state.repo, state]));
+}
+
+/** The project whose every listed repo is on its branch; ties go to the larger project. */
+function matchProject(projects, states) {
+  let best = null;
+  let bestSize = 0;
+  for (const [name, branches] of Object.entries(projects)) {
+    const entries = Object.entries(branches);
+    if (!entries.length) continue;
+    const matches = entries.every(
+      ([repo, branch]) => states[repo] && states[repo].branch === branch,
+    );
+    if (matches && entries.length > bestSize) {
+      best = name;
+      bestSize = entries.length;
+    }
+  }
+  return best;
+}
+
+/* ------------------------------------------------------------------ */
+/* Status bar                                                          */
+/* ------------------------------------------------------------------ */
+
+async function refreshStatus() {
+  let cfg;
+  try {
+    cfg = loadConfig();
+  } catch (error) {
+    statusItem.text = "$(warning) BranchDeck";
+    statusItem.tooltip = error.message;
+    return;
+  }
+
+  updateConfigWatcher(cfg ? cfg.file : null);
+
+  if (!cfg) {
+    statusItem.text = "$(layers) BranchDeck";
+    statusItem.tooltip = "No branchdeck.json found. Click to create one.";
+    updateHeadWatchers([]);
+    return;
+  }
+
+  const states = await readStates(cfg);
+  updateHeadWatchers(Object.values(states));
+
+  const current = matchProject(cfg.projects, states);
+  statusItem.text = `$(layers) ${current || "mixed"}`;
+  statusItem.tooltip = buildTooltip(cfg, states, current);
+}
+
+function buildTooltip(cfg, states, current) {
+  const tooltip = new vscode.MarkdownString();
+  tooltip.appendMarkdown(`**BranchDeck:** ${current || "mixed (no project matches)"}\n\n`);
+  tooltip.appendMarkdown("| Repo | Branch |\n|---|---|\n");
+  for (const repo of cfg.repos) {
+    const state = states[repo];
+    let branch;
+    if (!state || state.missing) branch = "_not found_";
+    else if (state.detached) branch = `detached \`${state.head.slice(0, 8)}\``;
+    else branch = `\`${state.branch}\``;
+    const dirty = state && state.dirty ? ` ⚠ ${plural(state.dirty, "change")}` : "";
+    tooltip.appendMarkdown(`| \`${repo}\` | ${branch}${dirty} |\n`);
+  }
+  tooltip.appendMarkdown(`\nClick to switch project. Config: \`${cfg.file}\``);
+  return tooltip;
+}
+
+function updateConfigWatcher(file) {
+  if (file === configWatcherPath) return;
+  if (configWatcher) configWatcher.dispose();
+  configWatcher = undefined;
+  configWatcherPath = file;
+  if (!file) return;
+  const pattern = new vscode.RelativePattern(
+    vscode.Uri.file(path.dirname(file)),
+    path.basename(file),
+  );
+  configWatcher = vscode.workspace.createFileSystemWatcher(pattern);
+  configWatcher.onDidChange(scheduleRefresh);
+  configWatcher.onDidCreate(scheduleRefresh);
+  configWatcher.onDidDelete(scheduleRefresh);
+}
+
+/** Watch each repo's HEAD so checkouts made outside the extension update the status bar. */
+function updateHeadWatchers(states) {
+  const gitDirs = states.filter((state) => state.gitDir).map((state) => state.gitDir);
+  const key = gitDirs.join("\n");
+  if (key === headWatcherKey) return;
+  headWatchers.forEach((watcher) => watcher.dispose());
+  headWatcherKey = key;
+  headWatchers = gitDirs.map((gitDir) => {
+    const pattern = new vscode.RelativePattern(vscode.Uri.file(gitDir), "HEAD");
+    const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+    watcher.onDidChange(scheduleRefresh);
+    watcher.onDidCreate(scheduleRefresh);
+    return watcher;
+  });
+}
+
+function disposeDynamicWatchers() {
+  headWatchers.forEach((watcher) => watcher.dispose());
+  headWatchers = [];
+  headWatcherKey = "";
+  if (configWatcher) configWatcher.dispose();
+  configWatcher = undefined;
+  configWatcherPath = undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* Commands                                                            */
+/* ------------------------------------------------------------------ */
+
+/** Status bar click: choose a project and switch to it. */
+async function pickProject() {
+  let cfg;
+  try {
+    cfg = loadConfig();
+  } catch (error) {
+    const choice = await vscode.window.showErrorMessage(error.message, "Open Config");
+    if (choice) openConfigFile(locateConfig().file);
+    return;
+  }
+  if (!cfg) {
+    const choice = await vscode.window.showInformationMessage(
+      "No branchdeck.json found. Create one from the current branches?",
+      "Create",
+    );
+    if (choice) await openConfig();
+    return;
+  }
+
+  const states = await readStates(cfg);
+  const current = matchProject(cfg.projects, states);
+
+  const projectItems = Object.entries(cfg.projects).map(([name, branches]) => {
+    const entries = Object.entries(branches);
+    const changes = entries.filter(
+      ([repo, branch]) => !states[repo] || states[repo].branch !== branch,
+    );
+    return {
+      label: name === current ? `$(check) ${name}` : name,
+      description: changes.length ? `${plural(changes.length, "repo")} to switch` : "current",
+      detail: entries.map(([repo, branch]) => `${repo} → ${branch}`).join("  ·  "),
+      projectName: name,
+    };
+  });
+
+  const items = [
+    ...projectItems,
+    { label: "", kind: vscode.QuickPickItemKind.Separator },
+    { label: "$(add) Save current branches as project...", action: "save" },
+    { label: "$(edit) Edit projects file", action: "edit" },
+  ];
+
+  const picked = await vscode.window.showQuickPick(items, {
+    title: "BranchDeck",
+    placeHolder: projectItems.length
+      ? "Switch all repos to the branches of a project"
+      : "No projects yet: save the current branches as one",
+    matchOnDetail: true,
+  });
+  if (!picked) return;
+  if (picked.action === "save") return saveCurrentAsProject();
+  if (picked.action === "edit") return openConfig();
+  await switchTo(cfg, picked.projectName);
+}
+
+/** Save the current branch of every repo as a named project. */
+async function saveCurrentAsProject() {
+  let cfg;
+  try {
+    cfg = loadConfig();
+  } catch (error) {
+    vscode.window.showErrorMessage(error.message);
+    return;
+  }
+  if (!cfg) {
+    await openConfig();
+    return;
+  }
+
+  const states = await readStates(cfg);
+  const name = await vscode.window.showInputBox({
+    title: "Save current branches as project",
+    prompt: "Project name",
+    value: matchProject(cfg.projects, states) || "",
+    ignoreFocusOut: true,
+    validateInput: (value) => (value.trim() ? null : "Enter a name"),
+  });
+  if (!name) return;
+  const projectName = name.trim();
+
+  if (cfg.projects[projectName]) {
+    const overwrite = await vscode.window.showWarningMessage(
+      `Project "${projectName}" already exists. Overwrite it?`,
+      { modal: true },
+      "Overwrite",
+    );
+    if (!overwrite) return;
+  }
+
+  const branches = {};
+  const skipped = [];
+  for (const repo of cfg.repos) {
+    const state = states[repo];
+    if (state && state.branch) branches[repo] = state.branch;
+    else skipped.push(repo);
+  }
+
+  const data = { ...cfg.raw, projects: { ...cfg.projects, [projectName]: branches } };
+  writeConfig(cfg.file, data);
+  log(`Saved project "${projectName}" to ${cfg.file}`);
+
+  const note = skipped.length ? ` Skipped (detached or missing): ${skipped.join(", ")}.` : "";
+  vscode.window.showInformationMessage(
+    `Saved "${projectName}" with ${plural(Object.keys(branches).length, "repo")}.${note}`,
+  );
+  scheduleRefresh();
+}
+
+/** Open the config, creating a starter file from the current branches when none exists. */
+async function openConfig() {
+  let location = locateConfig();
+  if (!location || !fs.existsSync(location.file)) {
+    location = defaultConfigLocation();
+    const repos = discoverRepos(location.baseDir);
+    const branches = {};
+    for (const repo of repos) {
+      const head = await readHead(path.resolve(location.baseDir, repo));
+      if (!head.detached && head.name) branches[repo] = head.name;
+    }
+    writeConfig(location.file, { root: ".", repos, projects: { Current: branches } });
+    log(`Created ${location.file} with ${plural(repos.length, "repo")}`);
+    scheduleRefresh();
+  }
+  await openConfigFile(location.file);
+}
+
+async function openConfigFile(file) {
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+  await vscode.window.showTextDocument(document);
+}
+
+/* ------------------------------------------------------------------ */
+/* Switching                                                           */
+/* ------------------------------------------------------------------ */
+
+/** The operation (merge, rebase...) a repo is in the middle of, or null. */
+async function operationInProgress(repoPath) {
+  const args = ["rev-parse", ...IN_PROGRESS_MARKERS.flatMap(([marker]) => ["--git-path", marker])];
+  const result = await git(repoPath, args);
+  if (!result.ok) return null;
+  const markerPaths = result.stdout.split("\n");
+  for (let i = 0; i < IN_PROGRESS_MARKERS.length; i += 1) {
+    if (markerPaths[i] && fs.existsSync(path.resolve(repoPath, markerPaths[i]))) {
+      return IN_PROGRESS_MARKERS[i][1];
+    }
+  }
+  return null;
+}
+
+async function refExists(repoPath, ref) {
+  return (await git(repoPath, ["show-ref", "--verify", "--quiet", ref])).ok;
+}
+
+/** How to reach the target branch: "local", "track" (create from origin), or null. */
+async function resolveTarget(repoPath, branch) {
+  if (await refExists(repoPath, `refs/heads/${branch}`)) return "local";
+  if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) return "track";
+  const remotes = await git(repoPath, ["remote"]);
+  if (!remotes.ok || !remotes.stdout.split("\n").includes("origin")) return null;
+  await git(repoPath, ["fetch", "origin", branch], { logAlways: true });
+  if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) return "track";
+  return null;
+}
+
+/** Check one repo before anything changes. Never modifies the working tree. */
+async function preflight(root, repo, target) {
+  const repoPath = path.resolve(root, repo);
+  const plan = { repo, repoPath, target, mode: null, dirty: 0, error: null };
+
+  if (!fs.existsSync(repoPath)) return { ...plan, error: "folder not found" };
+  if (!(await git(repoPath, ["rev-parse", "--git-dir"])).ok) {
+    return { ...plan, error: "not a git repository" };
+  }
+  if (!(await git(repoPath, ["check-ref-format", "--branch", target])).ok) {
+    return { ...plan, error: `"${target}" is not a valid branch name` };
+  }
+  const busy = await operationInProgress(repoPath);
+  if (busy) return { ...plan, error: `${busy} in progress` };
+
+  const head = await readHead(repoPath);
+  plan.previous = head.name;
+  plan.previousDetached = head.detached;
+  if (!head.detached && head.name === target) return { ...plan, mode: "skip" };
+
+  plan.mode = await resolveTarget(repoPath, target);
+  if (!plan.mode) return { ...plan, error: `branch "${target}" not found locally or on origin` };
+
+  plan.dirty = await countChanges(repoPath);
+  return plan;
+}
+
+function checkoutArgs(plan) {
+  return plan.mode === "track"
+    ? ["checkout", "-b", plan.target, "--track", `origin/${plan.target}`]
+    : ["checkout", plan.target, "--"];
+}
+
+/** Ask for one stash message for all dirty repos. Returns undefined when cancelled. */
+async function askStashMessage(projectName, dirtyPlans) {
+  const fallback = `WIP before switching to ${projectName}`;
+  const message = await vscode.window.showInputBox({
+    title: "Stash uncommitted changes",
+    prompt: `Stash message for: ${dirtyPlans.map((plan) => plan.repo).join(", ")}`,
+    value: fallback,
+    valueSelection: [0, fallback.length],
+    ignoreFocusOut: true,
+  });
+  if (message === undefined) return undefined;
+  return message.replace(/\s+/g, " ").trim() || fallback;
+}
+
+/** Switch every repo listed by the project. Checks all repos first; changes none on failure. */
+async function switchTo(cfg, projectName) {
+  if (switching) {
+    vscode.window.showWarningMessage("A project switch is already running.");
+    return;
+  }
+  switching = true;
+  try {
+    await runSwitch(cfg, projectName);
+  } finally {
+    switching = false;
+    scheduleRefresh();
+  }
+}
+
+async function runSwitch(cfg, projectName) {
+  const entries = Object.entries(cfg.projects[projectName] || {});
+  if (!entries.length) {
+    vscode.window.showWarningMessage(`Project "${projectName}" lists no repos.`);
+    return;
+  }
+  log(`Switching to "${projectName}"`);
+
+  const plans = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `Checking repos for ${projectName}` },
+    () => Promise.all(entries.map(([repo, branch]) => preflight(cfg.root, repo, branch))),
+  );
+
+  const failed = plans.filter((plan) => plan.error);
+  if (failed.length) {
+    vscode.window.showErrorMessage(`Cannot switch to ${projectName}. Nothing was changed.`, {
+      modal: true,
+      detail: failed.map((plan) => `${plan.repo}: ${plan.error}`).join("\n"),
+    });
+    return;
+  }
+
+  const toSwitch = plans.filter((plan) => plan.mode !== "skip");
+  if (!toSwitch.length) {
+    vscode.window.showInformationMessage(`Already on ${projectName}.`);
+    return;
+  }
+
+  const dirtyPlans = toSwitch.filter((plan) => plan.dirty);
+  let stashMessage;
+  if (dirtyPlans.length) {
+    const choice = await vscode.window.showWarningMessage(
+      `Uncommitted changes in ${plural(dirtyPlans.length, "repo")}.`,
+      {
+        modal: true,
+        detail: dirtyPlans
+          .map((plan) => `${plan.repo}: ${plural(plan.dirty, "changed file")}`)
+          .join("\n"),
+      },
+      "Stash & Switch",
+    );
+    if (!choice) return;
+    stashMessage = await askStashMessage(projectName, dirtyPlans);
+    if (stashMessage === undefined) return;
+  }
+
+  const result = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `Switching to ${projectName}` },
+    (progress) => executeSwitch(toSwitch, dirtyPlans, stashMessage, progress),
+  );
+
+  if (result.failure) {
+    await reportFailure(projectName, result);
+    return;
+  }
+
+  const stashNote = result.stashed.length ? `, ${result.stashed.length} stashed` : "";
+  log(`Switched to "${projectName}"`);
+  vscode.window.showInformationMessage(
+    `Switched to ${projectName}: ${plural(result.switched.length, "repo")} changed${stashNote}.`,
+  );
+  await offerStashRestore(result.switched);
+}
+
+/** Stash dirty repos, then check out each repo in order. Stops at the first failure. */
+async function executeSwitch(toSwitch, dirtyPlans, stashMessage, progress) {
+  const stashed = [];
+  const switched = [];
+
+  for (const plan of dirtyPlans) {
+    progress.report({ message: `stashing ${plan.repo}` });
+    const fullMessage = `${STASH_PREFIX} ${plan.previous} | ${stashMessage}`;
+    const result = await git(plan.repoPath, ["stash", "push", "-m", fullMessage], {
+      logAlways: true,
+    });
+    if (!result.ok) return { stashed, switched, failure: { plan, stage: "stash", result } };
+    stashed.push(plan);
+  }
+
+  for (let i = 0; i < toSwitch.length; i += 1) {
+    const plan = toSwitch[i];
+    progress.report({
+      message: `(${i + 1}/${toSwitch.length}) ${plan.repo}`,
+      increment: 100 / toSwitch.length,
+    });
+    const result = await git(plan.repoPath, checkoutArgs(plan), { logAlways: true });
+    if (!result.ok) return { stashed, switched, failure: { plan, stage: "checkout", result } };
+    switched.push(plan);
+  }
+
+  return { stashed, switched, failure: null };
+}
+
+/** Explain a partial switch and offer to roll the switched repos back. */
+async function reportFailure(projectName, { stashed, switched, failure }) {
+  const lines = [`${failure.plan.repo}: ${failure.result.stderr || "unknown error"}`];
+  if (switched.length) {
+    lines.push("", "Already switched:");
+    switched.forEach((plan) => lines.push(`  ${plan.repo} (was ${plan.previous})`));
+  }
+  if (stashed.length) {
+    lines.push("", "Stashed (kept, restore with git stash pop):");
+    stashed.forEach((plan) => lines.push(`  ${plan.repo}`));
+  }
+
+  const buttons = switched.length ? ["Roll Back"] : [];
+  const choice = await vscode.window.showErrorMessage(
+    `Switch to ${projectName} stopped at ${failure.plan.repo} (${failure.stage} failed).`,
+    { modal: true, detail: lines.join("\n") },
+    ...buttons,
+  );
+  if (choice === "Roll Back") await rollBack(switched);
+}
+
+async function rollBack(switched) {
+  const problems = [];
+  for (const plan of [...switched].reverse()) {
+    const result = await git(plan.repoPath, ["checkout", plan.previous, "--"], { logAlways: true });
+    if (!result.ok) problems.push(`${plan.repo}: ${result.stderr}`);
+  }
+  if (problems.length) {
+    vscode.window.showErrorMessage("Roll back was incomplete.", {
+      modal: true,
+      detail: problems.join("\n"),
+    });
+  } else {
+    vscode.window.showInformationMessage(`Rolled back ${plural(switched.length, "repo")}.`);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Stash restore                                                       */
+/* ------------------------------------------------------------------ */
+
+/** Stash entries created by this extension when leaving the given branch, newest first. */
+async function findReturnStashes(repoPath, branch) {
+  const list = await git(repoPath, ["stash", "list", "--format=%gd%x00%H%x00%s"]);
+  if (!list.ok || !list.stdout) return [];
+  const marker = `${STASH_PREFIX} ${branch} | `;
+  return list.stdout
+    .split("\n")
+    .map((line) => {
+      const [ref, sha, subject] = line.split("\0");
+      return { ref, sha, subject };
+    })
+    .filter((entry) => entry.subject && entry.subject.includes(marker))
+    .map((entry) => ({ ...entry, message: entry.subject.split(marker).pop() }));
+}
+
+/** After a switch, offer to pop stashes left behind the last time these branches were left. */
+async function offerStashRestore(switched) {
+  const found = [];
+  for (const plan of switched) {
+    const [latest] = await findReturnStashes(plan.repoPath, plan.target);
+    if (latest) found.push({ plan, stash: latest });
+  }
+  if (!found.length) return;
+
+  const summary = found.map(({ plan, stash }) => `${plan.repo}: ${stash.message}`).join("; ");
+  const choice = await vscode.window.showInformationMessage(
+    `Stashed changes found for these branches. ${summary}`,
+    "Restore Stashed Changes",
+  );
+  if (!choice) return;
+
+  const problems = [];
+  for (const { plan, stash } of found) {
+    const current = (await findReturnStashes(plan.repoPath, plan.target)).find(
+      (entry) => entry.sha === stash.sha,
+    );
+    if (!current) {
+      problems.push(`${plan.repo}: stash no longer exists`);
+      continue;
+    }
+    const result = await git(plan.repoPath, ["stash", "pop", current.ref], { logAlways: true });
+    if (!result.ok) problems.push(`${plan.repo}: ${result.stderr}`);
+  }
+
+  if (problems.length) {
+    vscode.window.showWarningMessage("Some stashes did not restore cleanly.", {
+      modal: true,
+      detail: `${problems.join("\n")}\n\nA stash that hit a conflict is kept in git stash list.`,
+    });
+  } else {
+    vscode.window.showInformationMessage(
+      `Restored stashed changes in ${plural(found.length, "repo")}.`,
+    );
+  }
+  scheduleRefresh();
+}
+
+module.exports = { activate, deactivate };
