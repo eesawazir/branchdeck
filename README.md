@@ -1,97 +1,122 @@
 # BranchDeck
 
-**Multi-Repo Branch Switcher.** Deal every repo onto the right branch in one click.
+**Multi-Repo Branch Switcher.** Put every repo in your workspace on the right branch in two clicks.
 
-A workspace often holds more than one repo that must sit on matching branches for a given variant
-of the product. BranchDeck adds a status bar button (bottom right) that shows which project
-the repos are on. Click it, pick a project, and every repo listed by that project is switched
-safely.
+Monday: the client wants a fix on UAT. That's `frontend` on `uat`, `backend` on `uat`, and
+`shared` on `client-a-uat`. Tuesday it's production, and all three change again. Somewhere around
+the fourth `git checkout` you forget one, and spend twenty minutes wondering why nothing works.
 
-## Usage
+BranchDeck remembers the combinations for you. Save each one as a project, click the button in the
+status bar, and pick where you're going. Every repo moves, and none of them move until all of them
+are safe to.
 
-1. Click the `$(layers) <project>` item in the status bar.
-2. Pick a project. Done.
+![Demo](images/demo.gif)
 
-The status bar shows the matching project, or `mixed` when the repos do not match any project.
-Hover it for a table of every repo, its branch, and any uncommitted changes.
+## Two clicks
 
-Commands (Command Palette, prefix "BranchDeck"):
+1. Click the BranchDeck button in the status bar: <img src="images/button.png" alt="BranchDeck status bar button" height="24" align="absmiddle">
+2. Pick a project.
 
-| Command                          | What it does                                            |
-| -------------------------------- | ------------------------------------------------------- |
-| Switch Project                   | Same as clicking the status bar item                    |
-| Save Current Branches as Project | Saves the current branch of every repo under a name     |
-| Edit Projects File               | Opens the config, creating a starter one if none exists |
-| Refresh Status                   | Re-reads the repos and updates the status bar           |
+The button shows the project your repos are currently on, or `mixed` if they don't match any
+project. Hover over it to see each repo's branch and any uncommitted changes.
+
+You can also run these from the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>):
+
+| Command                                      | What it does                                        |
+| -------------------------------------------- | --------------------------------------------------- |
+| BranchDeck: Switch Project                   | Same as clicking the button                         |
+| BranchDeck: Save Current Branches as Project | Saves the branch each repo is on now, under a name  |
+| BranchDeck: Edit Projects File               | Opens the config, or creates one if there isn't one |
+| BranchDeck: Refresh Status                   | Reads the repos again and updates the button        |
 
 ## Config file
 
-Looked up in this order (first match wins):
+Projects live in a JSON file. BranchDeck uses the first one it finds:
 
-1. The `branchdeck.configPath` setting (absolute path, `~` allowed).
+1. The path in the `branchdeck.configPath` setting (`~` is allowed).
 2. `.vscode/branchdeck.json` in an open workspace folder.
 3. `~/.config/branchdeck/projects.json`.
+
+If there isn't one yet, **Edit Projects File** creates it for you, with the repos it finds saved as a
+project called "Current".
 
 ```json
 {
   "root": "apps",
   "repos": ["frontend", "backend", "shared"],
   "projects": {
-    "Client A": { "frontend": "client-a", "backend": "client-a", "shared": "main" },
+    "Client A": { "frontend": "client-a", "backend": "production", "shared": "main" },
+    "Client B": {
+      "frontend": "frontend-client-b",
+      "backend": "backend-client-b",
+      "shared": "client-b"
+    },
     "Release 2": { "frontend": "release-2", "backend": "release-2" }
   }
 }
 ```
 
-- `root` (optional): folder the repo paths are relative to. Relative values are resolved from the
-  workspace folder (from the config file's folder when `configPath` is set, and from `~` for the
-  global file). Defaults to that folder.
-- `repos` (optional): repos shown in the tooltip and saved by "Save Current Branches". When
-  omitted, git repos under `root` are discovered automatically (two levels deep).
-- `projects`: project name to `{ repo path: branch }`. Repos a project leaves out are never touched.
+- `projects` maps each project name to the branch each repo should be on. A project only touches
+  the repos it lists, so "Release 2" above leaves `shared` alone.
+- `root` (optional) is the folder the repo paths start from. A relative `root` starts from the
+  workspace folder. For a file set with `configPath` it starts from the file's own folder, and for
+  the global file it starts from `~`.
+- `repos` (optional) lists the repos to show in the tooltip and to save with "Save Current Branches
+  as Project". Leave it out and BranchDeck finds the git repos under `root` itself, up to two levels
+  deep.
 
-The file is re-read on every click, so edits apply immediately.
+BranchDeck reads the file again on every click, so your edits take effect straight away.
 
-## What "safe" means
+## How it keeps your repos safe
 
-Before anything changes, every repo in the project is checked:
+Before switching anything, BranchDeck checks every repo in the project. Each one must be a git
+repository with no merge, rebase, cherry-pick or revert in progress, and its target branch must
+exist. If the branch is only on `origin`, BranchDeck creates a local branch that tracks it, after
+one `git fetch` if needed. If any check fails, nothing is switched and you see every problem at
+once.
 
-- the folder exists and is a git repository;
-- no merge, rebase, cherry-pick or revert is in progress;
-- the target branch exists locally, or on `origin` (a tracking branch is created; one
-  `git fetch origin <branch>` is tried if it is not known yet).
+If a repo has uncommitted changes to tracked files, you can cancel or choose **Stash & Switch**.
+You then type a stash message (<kbd>Esc</kbd> cancels the whole switch), and each repo with changes gets a
+stash named `branchdeck: <old branch> | <your message>`. Untracked files are left where they are.
 
-If any check fails, nothing is switched and all problems are listed at once.
+The repos are then switched one at a time. If one fails, the switch stops and offers **Roll Back**,
+which puts the repos already switched back on their previous branches. BranchDeck never deletes a
+stash on its own.
 
-If a repo has uncommitted changes to tracked files, you can choose **Stash & Switch** or cancel.
-Stash & Switch asks for a stash message (Esc cancels the whole switch) and creates a stash named
-`branchdeck: <old branch> | <your message>` in each dirty repo. Untracked files are left alone.
-
-Repos are then checked out one at a time. If one fails, the switch stops and offers **Roll Back**,
-which returns the already switched repos to their previous branches. Stashes are never dropped
-automatically.
-
-After a successful switch, if a repo has a stash from the last time you left the branch you just
-switched to, you are offered **Restore Stashed Changes** (`git stash pop`).
+When you later switch back to a branch you stashed changes on, BranchDeck offers **Restore Stashed
+Changes**, which runs `git stash pop` for you.
 
 Every git command that changes something is logged in the "BranchDeck" output channel.
 
 ## Install
 
-No build step and no dependencies.
+BranchDeck has no build step and no dependencies, so the downloaded source runs as it is.
 
-```sh
-ln -s /path/to/branchdeck ~/.vscode/extensions/eesa.branchdeck-0.1.0
-```
+### From the ZIP
 
-Then run **Developer: Reload Window**. If the symlinked folder is not picked up, package and install
-it instead:
+1. On the GitHub page, click **Code**, then **Download ZIP**, and extract it. You get a folder
+   called `branchdeck-main`.
+2. Move that folder into your VS Code extensions folder:
+   - Windows: `%USERPROFILE%\.vscode\extensions`
+   - macOS and Linux: `~/.vscode/extensions`
+3. Restart VS Code. The `BranchDeck` button appears in the status bar.
+
+To uninstall, delete the folder and restart VS Code.
+
+### As a .vsix package
+
+If you have Node.js 20 or later, you can build a package and install it like any other extension.
+In the extracted folder, run:
 
 ```sh
 npx @vscode/vsce@2 package
 code --install-extension branchdeck-0.1.0.vsix
 ```
 
-## Not included
+You can also install the `.vsix` from inside VS Code: open the Command Palette with
+<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> and run **Extensions: Install from VSIX...**.
 
-Post-switch tasks (builds, migrations, server restarts) and pushing or pulling branches.
+## What it doesn't do
+
+BranchDeck switches branches and stops there. It won't pull, push, build, migrate or restart your
+server. It gets you to the right branches; the rest is up to you.

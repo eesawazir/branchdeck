@@ -5,6 +5,14 @@
   "version": "0.1.0",
   "publisher": "eesa",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eesawazir/branchdeck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/eesawazir/branchdeck/issues"
+  },
+  "homepage": "https://github.com/eesawazir/branchdeck#readme",
   "engines": {
     "vscode": "^1.80.0"
   },

@@ -38,7 +38,11 @@ function activate(context) {
   output = vscode.window.createOutputChannel("BranchDeck");
 
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  statusItem.command = "branchdeck.pick";
+  statusItem.command = {
+    command: "branchdeck.pick",
+    title: "Switch Project",
+    arguments: [{ fromStatusBar: true }],
+  };
   statusItem.text = "$(layers) BranchDeck";
   statusItem.show();
 
@@ -381,8 +385,21 @@ function disposeDynamicWatchers() {
 /* Commands                                                            */
 /* ------------------------------------------------------------------ */
 
-/** Status bar click: choose a project and switch to it. */
-async function pickProject() {
+/**
+ * After a quick pick opened from the status bar closes, VS Code returns focus to the status bar
+ * item, which then shows its tooltip even though the mouse is elsewhere. Move focus to the editor.
+ */
+async function leaveStatusBarFocus(options) {
+  if (options && options.fromStatusBar) {
+    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  }
+}
+
+/**
+ * Status bar click or "Switch Project": choose a project and switch to it.
+ * @param {{ fromStatusBar?: boolean }} [options] set by the status bar item
+ */
+async function pickProject(options) {
   let cfg;
   try {
     cfg = loadConfig();
@@ -430,6 +447,7 @@ async function pickProject() {
       : "No projects yet: save the current branches as one",
     matchOnDetail: true,
   });
+  await leaveStatusBarFocus(options);
   if (!picked) return;
   if (picked.action === "save") return saveCurrentAsProject();
   if (picked.action === "edit") return openConfig();

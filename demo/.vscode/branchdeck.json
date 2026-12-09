@@ -1,0 +1,15 @@
+{
+  "root": "apps",
+  "repos": ["frontend", "backend", "shared"],
+  "projects": {
+    "Development": { "frontend": "develop", "backend": "develop", "shared": "develop" },
+    "Client A UAT": { "frontend": "uat", "backend": "uat", "shared": "client-a-uat" },
+    "Client A Live": { "frontend": "production", "backend": "production", "shared": "client-a" },
+    "Client B": {
+      "frontend": "frontend-client-b",
+      "backend": "backend-client-b",
+      "shared": "client-b"
+    },
+    "Release 2.0": { "frontend": "release-2.0", "backend": "release-2.0", "shared": "main" }
+  }
+}
