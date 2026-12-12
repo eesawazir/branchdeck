@@ -10,11 +10,11 @@ BranchDeck remembers the combinations for you. Save each one as a project, click
 status bar, and pick where you're going. Every repo moves, and none of them move until all of them
 are safe to.
 
-![Demo](images/demo.gif)
+![Demo](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/demo.gif)
 
 ## Two clicks
 
-1. Click the BranchDeck button in the status bar: <img src="images/button.png" alt="BranchDeck status bar button" height="24" align="absmiddle">
+1. Click the BranchDeck button in the status bar: <img src="https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/button.png" alt="BranchDeck status bar button" height="24" align="absmiddle">
 2. Pick a project.
 
 The button shows the project your repos are currently on, or `mixed` if they don't match any
