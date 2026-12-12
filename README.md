@@ -27,7 +27,25 @@ You can also run these from the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> 
 | BranchDeck: Switch Project                   | Same as clicking the button                         |
 | BranchDeck: Save Current Branches as Project | Saves the branch each repo is on now, under a name  |
 | BranchDeck: Edit Projects File               | Opens the config, or creates one if there isn't one |
+| BranchDeck: Copy AI Setup Prompt             | Copies a prompt that lets your AI write the config  |
 | BranchDeck: Refresh Status                   | Reads the repos again and updates the button        |
+
+## Set up with AI
+
+Writing out every project by hand is tedious. Let your AI assistant do it instead:
+
+1. Run **BranchDeck: Copy AI Setup Prompt**, or pick **Set up projects with AI...** from the
+   BranchDeck menu.
+2. Paste the prompt into an AI assistant that can work in your workspace, such as Claude Code,
+   Copilot Chat or Cursor.
+
+The prompt contains the instructions in [AI_SETUP.md](AI_SETUP.md), plus the repos BranchDeck found
+and every branch in each one. The assistant suggests projects from matching branch names, asks you to
+confirm them, writes `.vscode/branchdeck.json`, and checks that every repo and branch exists. It
+doesn't check out or change anything in your repos.
+
+Your assistant can also read [AI_SETUP.md](AI_SETUP.md) directly from this repository. VS Code
+underlines mistakes in `branchdeck.json`, whoever wrote it.
 
 ## Config file
 

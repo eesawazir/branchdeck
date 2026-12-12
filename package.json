@@ -50,9 +50,20 @@
         "category": "BranchDeck"
       },
       {
+        "command": "branchdeck.copyAiPrompt",
+        "title": "Copy AI Setup Prompt",
+        "category": "BranchDeck"
+      },
+      {
         "command": "branchdeck.refresh",
         "title": "Refresh Status",
         "category": "BranchDeck"
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "**/.vscode/branchdeck.json",
+        "url": "./schemas/branchdeck.schema.json"
       }
     ]
   }
