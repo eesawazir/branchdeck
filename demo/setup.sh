@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the three throwaway git repos in demo/apps/ used by the demo projects in
-# demo/.vscode/branchdeck.json. Re-run it any time to reset the repos to their starting state.
-# Then open this folder in its own window: code demo
+# .vscode/branchdeck.json at the project root. Re-run it any time to reset the repos to their
+# starting state. Then, from the project root, start VS Code with the extension loaded:
+#   code --extensionDevelopmentPath="$PWD" "$PWD"
 set -euo pipefail
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

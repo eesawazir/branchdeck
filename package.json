@@ -2,9 +2,10 @@
   "name": "branchdeck",
   "displayName": "BranchDeck: Multi-Repo Branch Switcher",
   "description": "Switch several git repositories to the branches of a named project in one or two clicks.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "eesa",
   "license": "MIT",
+  "icon": "images/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/eesawazir/branchdeck.git"
@@ -53,16 +54,6 @@
         "title": "Refresh Status",
         "category": "BranchDeck"
       }
-    ],
-    "configuration": {
-      "title": "BranchDeck",
-      "properties": {
-        "branchdeck.configPath": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Absolute path to the projects JSON file (`~` allowed). When empty, `.vscode/branchdeck.json` in the workspace is used, then `~/.config/branchdeck/projects.json`."
-        }
-      }
-    }
+    ]
   }
 }

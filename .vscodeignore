@@ -2,3 +2,6 @@
 .prettierrc
 *.vsix
 demo/**
+.vscode/**
+.github/**
+images/demo.gif

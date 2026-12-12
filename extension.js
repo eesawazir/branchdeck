@@ -7,7 +7,8 @@ const os = require("os");
 const path = require("path");
 
 const CONFIG_REL_PATH = path.join(".vscode", "branchdeck.json");
-const GLOBAL_CONFIG_PATH = path.join(os.homedir(), ".config", "branchdeck", "projects.json");
+const NO_FOLDER_MESSAGE =
+  "Open a folder first. BranchDeck keeps its projects in .vscode/branchdeck.json inside it.";
 const STASH_PREFIX = "branchdeck:";
 const GIT_TIMEOUT_MS = 60000;
 const DISCOVERY_DEPTH = 2;
@@ -24,8 +25,6 @@ let output;
 let statusItem;
 let refreshTimer;
 let switching = false;
-let configWatcher;
-let configWatcherPath;
 let headWatchers = [];
 let headWatcherKey = "";
 
@@ -63,17 +62,14 @@ function activate(context) {
     vscode.commands.registerCommand("branchdeck.refresh", refreshStatus),
     vscode.window.onDidChangeWindowState((state) => state.focused && scheduleRefresh()),
     vscode.workspace.onDidChangeWorkspaceFolders(scheduleRefresh),
-    vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("branchdeck")) scheduleRefresh();
-    }),
-    { dispose: disposeDynamicWatchers },
+    { dispose: disposeHeadWatchers },
   );
 
   refreshStatus();
 }
 
 function deactivate() {
-  disposeDynamicWatchers();
+  disposeHeadWatchers();
 }
 
 /* ------------------------------------------------------------------ */
@@ -132,37 +128,22 @@ function scheduleRefresh() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Find the config file. Order: setting, workspace .vscode/, global fallback.
+ * Find the config file: .vscode/branchdeck.json in the first workspace folder that has one.
  * @returns {{ file: string, baseDir: string } | null}
  */
 function locateConfig() {
-  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
-  if (setting && setting.trim()) {
-    const file = path.resolve(expandHome(setting.trim()));
-    return { file, baseDir: path.dirname(file) };
-  }
   for (const folder of vscode.workspace.workspaceFolders || []) {
     const file = path.join(folder.uri.fsPath, CONFIG_REL_PATH);
     if (fs.existsSync(file)) return { file, baseDir: folder.uri.fsPath };
   }
-  if (fs.existsSync(GLOBAL_CONFIG_PATH)) {
-    return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
-  }
   return null;
 }
 
-/** Where a new config is created when none exists yet. */
+/** Where a new config is created when none exists yet, or null when no folder is open. */
 function defaultConfigLocation() {
-  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
-  if (setting && setting.trim()) {
-    const file = path.resolve(expandHome(setting.trim()));
-    return { file, baseDir: path.dirname(file) };
-  }
   const folder = (vscode.workspace.workspaceFolders || [])[0];
-  if (folder) {
-    return { file: path.join(folder.uri.fsPath, CONFIG_REL_PATH), baseDir: folder.uri.fsPath };
-  }
-  return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
+  if (!folder) return null;
+  return { file: path.join(folder.uri.fsPath, CONFIG_REL_PATH), baseDir: folder.uri.fsPath };
 }
 
 /**
@@ -306,8 +287,6 @@ async function refreshStatus() {
     return;
   }
 
-  updateConfigWatcher(cfg ? cfg.file : null);
-
   if (!cfg) {
     statusItem.text = "$(layers) BranchDeck";
     statusItem.tooltip = "No branchdeck.json found. Click to create one.";
@@ -340,22 +319,6 @@ function buildTooltip(cfg, states, current) {
   return tooltip;
 }
 
-function updateConfigWatcher(file) {
-  if (file === configWatcherPath) return;
-  if (configWatcher) configWatcher.dispose();
-  configWatcher = undefined;
-  configWatcherPath = file;
-  if (!file) return;
-  const pattern = new vscode.RelativePattern(
-    vscode.Uri.file(path.dirname(file)),
-    path.basename(file),
-  );
-  configWatcher = vscode.workspace.createFileSystemWatcher(pattern);
-  configWatcher.onDidChange(scheduleRefresh);
-  configWatcher.onDidCreate(scheduleRefresh);
-  configWatcher.onDidDelete(scheduleRefresh);
-}
-
 /** Watch each repo's HEAD so checkouts made outside the extension update the status bar. */
 function updateHeadWatchers(states) {
   const gitDirs = states.filter((state) => state.gitDir).map((state) => state.gitDir);
@@ -372,13 +335,10 @@ function updateHeadWatchers(states) {
   });
 }
 
-function disposeDynamicWatchers() {
+function disposeHeadWatchers() {
   headWatchers.forEach((watcher) => watcher.dispose());
   headWatchers = [];
   headWatcherKey = "";
-  if (configWatcher) configWatcher.dispose();
-  configWatcher = undefined;
-  configWatcherPath = undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,6 +369,10 @@ async function pickProject(options) {
     return;
   }
   if (!cfg) {
+    if (!defaultConfigLocation()) {
+      vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
+      return;
+    }
     const choice = await vscode.window.showInformationMessage(
       "No branchdeck.json found. Create one from the current branches?",
       "Create",
@@ -510,8 +474,12 @@ async function saveCurrentAsProject() {
 /** Open the config, creating a starter file from the current branches when none exists. */
 async function openConfig() {
   let location = locateConfig();
-  if (!location || !fs.existsSync(location.file)) {
+  if (!location) {
     location = defaultConfigLocation();
+    if (!location) {
+      vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
+      return;
+    }
     const repos = discoverRepos(location.baseDir);
     const branches = {};
     for (const repo of repos) {
