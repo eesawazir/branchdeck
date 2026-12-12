@@ -1,5 +1,8 @@
-# Builds the .vsix when a version tag (e.g. v0.2.0) is pushed, attaches it to a GitHub Release,
-# and publishes it to the VS Code Marketplace when the VSCE_PAT secret is set.
+# Builds the .vsix when a version tag (e.g. v0.2.3) is pushed, attaches it to a GitHub Release,
+# and publishes it to the VS Code Marketplace with Trusted Publishing (no stored token).
+# The Marketplace trusts this workflow through the publisher's Trusted Publishing policy, which names
+# this repository and this file (release.yml). Renaming the file breaks publishing until the policy
+# is updated.
 name: Release
 
 on:
@@ -8,19 +11,18 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: write # create the GitHub Release
+  id-token: write # let vsce exchange GitHub's OIDC token for a Marketplace credential
 
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Check the tag matches package.json
         run: |
@@ -31,7 +33,7 @@ jobs:
           fi
 
       - name: Package
-        run: npx --yes @vscode/vsce@3 package
+        run: npx --yes @vscode/vsce@4 package
 
       - name: Create GitHub Release
         env:
@@ -39,5 +41,4 @@ jobs:
         run: gh release create "${GITHUB_REF_NAME}" ./*.vsix --title "${GITHUB_REF_NAME}" --generate-notes
 
       - name: Publish to the Marketplace
-        if: env.VSCE_PAT != ''
-        run: npx --yes @vscode/vsce@3 publish --packagePath ./*.vsix
+        run: npx --yes @vscode/vsce@4 publish --oidc --packagePath ./*.vsix
