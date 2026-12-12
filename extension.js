@@ -7,7 +7,10 @@ const os = require("os");
 const path = require("path");
 
 const CONFIG_REL_PATH = path.join(".vscode", "branchdeck.json");
-const GLOBAL_CONFIG_PATH = path.join(os.homedir(), ".config", "branchdeck", "projects.json");
+const NO_FOLDER_MESSAGE =
+  "Open a folder first. BranchDeck keeps its projects in .vscode/branchdeck.json inside it.";
+const AI_SETUP_FILE = "AI_SETUP.md";
+const AI_PROMPT_MAX_BRANCHES = 200;
 const STASH_PREFIX = "branchdeck:";
 const GIT_TIMEOUT_MS = 60000;
 const DISCOVERY_DEPTH = 2;
@@ -24,8 +27,7 @@ let output;
 let statusItem;
 let refreshTimer;
 let switching = false;
-let configWatcher;
-let configWatcherPath;
+let extensionPath;
 let headWatchers = [];
 let headWatcherKey = "";
 
@@ -35,6 +37,7 @@ let headWatcherKey = "";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
+  extensionPath = context.extensionPath;
   output = vscode.window.createOutputChannel("BranchDeck");
 
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -60,20 +63,18 @@ function activate(context) {
     vscode.commands.registerCommand("branchdeck.pick", pickProject),
     vscode.commands.registerCommand("branchdeck.saveCurrent", saveCurrentAsProject),
     vscode.commands.registerCommand("branchdeck.openConfig", openConfig),
+    vscode.commands.registerCommand("branchdeck.copyAiPrompt", copyAiPrompt),
     vscode.commands.registerCommand("branchdeck.refresh", refreshStatus),
     vscode.window.onDidChangeWindowState((state) => state.focused && scheduleRefresh()),
     vscode.workspace.onDidChangeWorkspaceFolders(scheduleRefresh),
-    vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("branchdeck")) scheduleRefresh();
-    }),
-    { dispose: disposeDynamicWatchers },
+    { dispose: disposeHeadWatchers },
   );
 
   refreshStatus();
 }
 
 function deactivate() {
-  disposeDynamicWatchers();
+  disposeHeadWatchers();
 }
 
 /* ------------------------------------------------------------------ */
@@ -132,37 +133,22 @@ function scheduleRefresh() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Find the config file. Order: setting, workspace .vscode/, global fallback.
+ * Find the config file: .vscode/branchdeck.json in the first workspace folder that has one.
  * @returns {{ file: string, baseDir: string } | null}
  */
 function locateConfig() {
-  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
-  if (setting && setting.trim()) {
-    const file = path.resolve(expandHome(setting.trim()));
-    return { file, baseDir: path.dirname(file) };
-  }
   for (const folder of vscode.workspace.workspaceFolders || []) {
     const file = path.join(folder.uri.fsPath, CONFIG_REL_PATH);
     if (fs.existsSync(file)) return { file, baseDir: folder.uri.fsPath };
   }
-  if (fs.existsSync(GLOBAL_CONFIG_PATH)) {
-    return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
-  }
   return null;
 }
 
-/** Where a new config is created when none exists yet. */
+/** Where a new config is created when none exists yet, or null when no folder is open. */
 function defaultConfigLocation() {
-  const setting = vscode.workspace.getConfiguration("branchdeck").get("configPath", "");
-  if (setting && setting.trim()) {
-    const file = path.resolve(expandHome(setting.trim()));
-    return { file, baseDir: path.dirname(file) };
-  }
   const folder = (vscode.workspace.workspaceFolders || [])[0];
-  if (folder) {
-    return { file: path.join(folder.uri.fsPath, CONFIG_REL_PATH), baseDir: folder.uri.fsPath };
-  }
-  return { file: GLOBAL_CONFIG_PATH, baseDir: os.homedir() };
+  if (!folder) return null;
+  return { file: path.join(folder.uri.fsPath, CONFIG_REL_PATH), baseDir: folder.uri.fsPath };
 }
 
 /**
@@ -306,8 +292,6 @@ async function refreshStatus() {
     return;
   }
 
-  updateConfigWatcher(cfg ? cfg.file : null);
-
   if (!cfg) {
     statusItem.text = "$(layers) BranchDeck";
     statusItem.tooltip = "No branchdeck.json found. Click to create one.";
@@ -340,22 +324,6 @@ function buildTooltip(cfg, states, current) {
   return tooltip;
 }
 
-function updateConfigWatcher(file) {
-  if (file === configWatcherPath) return;
-  if (configWatcher) configWatcher.dispose();
-  configWatcher = undefined;
-  configWatcherPath = file;
-  if (!file) return;
-  const pattern = new vscode.RelativePattern(
-    vscode.Uri.file(path.dirname(file)),
-    path.basename(file),
-  );
-  configWatcher = vscode.workspace.createFileSystemWatcher(pattern);
-  configWatcher.onDidChange(scheduleRefresh);
-  configWatcher.onDidCreate(scheduleRefresh);
-  configWatcher.onDidDelete(scheduleRefresh);
-}
-
 /** Watch each repo's HEAD so checkouts made outside the extension update the status bar. */
 function updateHeadWatchers(states) {
   const gitDirs = states.filter((state) => state.gitDir).map((state) => state.gitDir);
@@ -372,13 +340,10 @@ function updateHeadWatchers(states) {
   });
 }
 
-function disposeDynamicWatchers() {
+function disposeHeadWatchers() {
   headWatchers.forEach((watcher) => watcher.dispose());
   headWatchers = [];
   headWatcherKey = "";
-  if (configWatcher) configWatcher.dispose();
-  configWatcher = undefined;
-  configWatcherPath = undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,11 +374,17 @@ async function pickProject(options) {
     return;
   }
   if (!cfg) {
+    if (!defaultConfigLocation()) {
+      vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
+      return;
+    }
     const choice = await vscode.window.showInformationMessage(
-      "No branchdeck.json found. Create one from the current branches?",
+      "No branchdeck.json found. Create one from the current branches, or let your AI assistant set up projects?",
       "Create",
+      "Set Up with AI",
     );
-    if (choice) await openConfig();
+    if (choice === "Create") await openConfig();
+    if (choice === "Set Up with AI") await copyAiPrompt();
     return;
   }
 
@@ -438,6 +409,7 @@ async function pickProject(options) {
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     { label: "$(add) Save current branches as project...", action: "save" },
     { label: "$(edit) Edit projects file", action: "edit" },
+    { label: "$(sparkle) Set up projects with AI...", action: "ai" },
   ];
 
   const picked = await vscode.window.showQuickPick(items, {
@@ -451,6 +423,7 @@ async function pickProject(options) {
   if (!picked) return;
   if (picked.action === "save") return saveCurrentAsProject();
   if (picked.action === "edit") return openConfig();
+  if (picked.action === "ai") return copyAiPrompt();
   await switchTo(cfg, picked.projectName);
 }
 
@@ -510,8 +483,12 @@ async function saveCurrentAsProject() {
 /** Open the config, creating a starter file from the current branches when none exists. */
 async function openConfig() {
   let location = locateConfig();
-  if (!location || !fs.existsSync(location.file)) {
+  if (!location) {
     location = defaultConfigLocation();
+    if (!location) {
+      vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
+      return;
+    }
     const repos = discoverRepos(location.baseDir);
     const branches = {};
     for (const repo of repos) {
@@ -528,6 +505,106 @@ async function openConfig() {
 async function openConfigFile(file) {
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
   await vscode.window.showTextDocument(document);
+}
+
+/* ------------------------------------------------------------------ */
+/* AI setup prompt                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Local branches and origin-only branches of one repo, for the AI prompt. */
+async function describeRepo(root, repo) {
+  const repoPath = path.resolve(root, repo);
+  if (!fs.existsSync(repoPath) || !(await git(repoPath, ["rev-parse", "--git-dir"])).ok) {
+    return `- \`${repo}\`: not found or not a git repository`;
+  }
+  const head = await readHead(repoPath);
+  const refs = await git(repoPath, [
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/heads",
+    "refs/remotes/origin",
+  ]);
+  const local = [];
+  const remote = [];
+  for (const ref of refs.ok && refs.stdout ? refs.stdout.split("\n") : []) {
+    if (ref.startsWith("refs/heads/")) local.push(ref.slice("refs/heads/".length));
+    else if (ref !== "refs/remotes/origin/HEAD") remote.push(ref.slice("refs/remotes/origin/".length));
+  }
+  const originOnly = remote.filter((branch) => !local.includes(branch));
+
+  const list = (branches) => {
+    const shown = branches.slice(0, AI_PROMPT_MAX_BRANCHES).map((branch) => `\`${branch}\``);
+    const more = branches.length - shown.length;
+    return shown.join(", ") + (more > 0 ? `, and ${more} more` : "") || "none";
+  };
+  const current = head.detached ? `detached at \`${head.name.slice(0, 8)}\`` : `on \`${head.name}\``;
+  return [
+    `- \`${repo}\`: currently ${current}`,
+    `  - Local branches: ${list(local)}`,
+    `  - Only on origin: ${list(originOnly)}`,
+  ].join("\n");
+}
+
+/** Copy AI_SETUP.md plus the repos and branches found in this workspace to the clipboard. */
+async function copyAiPrompt() {
+  const location = locateConfig() || defaultConfigLocation();
+  if (!location) {
+    vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
+    return;
+  }
+
+  let instructions;
+  try {
+    instructions = fs.readFileSync(path.join(extensionPath, AI_SETUP_FILE), "utf8");
+  } catch (error) {
+    vscode.window.showErrorMessage(`Cannot read ${AI_SETUP_FILE}: ${error.message}`);
+    return;
+  }
+
+  // An unreadable or invalid config still goes into the prompt so the AI can fix it.
+  let cfg = null;
+  try {
+    cfg = loadConfig();
+  } catch {
+    cfg = null;
+  }
+  const existing = fs.existsSync(location.file) ? fs.readFileSync(location.file, "utf8") : null;
+  const root = cfg ? cfg.root : location.baseDir;
+  const repos = cfg ? cfg.repos : discoverRepos(location.baseDir);
+
+  const prompt = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "Reading repos for the AI prompt" },
+    async () => {
+      const repoLines = await Promise.all(repos.map((repo) => describeRepo(root, repo)));
+      const lines = [
+        instructions.trimEnd(),
+        "",
+        "---",
+        "",
+        "## Found in this workspace",
+        "",
+        `- Workspace folder: \`${location.baseDir}\``,
+        `- Config file: \`${location.file}\` (${
+          existing === null ? "doesn't exist yet: create it" : "exists: edit it and keep its projects"
+        })`,
+        `- Repo paths below are relative to: \`${root}\``,
+        "",
+      ];
+      if (existing !== null) {
+        lines.push("Current config:", "", "```json", existing.trimEnd(), "```", "");
+      }
+      lines.push("Repos:", "");
+      if (repoLines.length) lines.push(...repoLines);
+      else lines.push("- No git repos found within two levels. Ask the user where their repos are.");
+      return `${lines.join("\n")}\n`;
+    },
+  );
+
+  await vscode.env.clipboard.writeText(prompt);
+  log(`Copied the AI setup prompt (${plural(repos.length, "repo")})`);
+  vscode.window.showInformationMessage(
+    "AI setup prompt copied. Paste it into your AI assistant to create your projects.",
+  );
 }
 
 /* ------------------------------------------------------------------ */

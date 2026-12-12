@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BranchDeck projects",
+  "description": "Projects for the BranchDeck extension. Each project maps repo paths to the branch each repo should be on.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projects"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string",
+      "description": "Folder the repo paths start from. Relative paths start from the workspace folder; ~ is allowed. Defaults to the workspace folder.",
+      "default": "."
+    },
+    "repos": {
+      "type": "array",
+      "description": "Repo paths (relative to root) to show in the tooltip and to save with \"Save Current Branches as Project\". Leave it out to find git repos under root automatically, up to two levels deep.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "projects": {
+      "type": "object",
+      "description": "Project name → { repo path: branch name }. A project only switches the repos it lists.",
+      "additionalProperties": {
+        "type": "object",
+        "description": "Repo path (relative to root) → branch name.",
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Branch name. Must exist locally or on origin."
+        }
+      }
+    }
+  }
+}

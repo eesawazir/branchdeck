@@ -27,15 +27,30 @@ You can also run these from the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> 
 | BranchDeck: Switch Project                   | Same as clicking the button                         |
 | BranchDeck: Save Current Branches as Project | Saves the branch each repo is on now, under a name  |
 | BranchDeck: Edit Projects File               | Opens the config, or creates one if there isn't one |
+| BranchDeck: Copy AI Setup Prompt             | Copies a prompt that lets your AI write the config  |
 | BranchDeck: Refresh Status                   | Reads the repos again and updates the button        |
+
+## Set up with AI
+
+Writing out every project by hand is tedious. Let your AI assistant do it instead:
+
+1. Run **BranchDeck: Copy AI Setup Prompt**, or pick **Set up projects with AI...** from the
+   BranchDeck menu.
+2. Paste the prompt into an AI assistant that can work in your workspace, such as Claude Code,
+   Copilot Chat or Cursor.
+
+The prompt contains the instructions in [AI_SETUP.md](AI_SETUP.md), plus the repos BranchDeck found
+and every branch in each one. The assistant suggests projects from matching branch names, asks you to
+confirm them, writes `.vscode/branchdeck.json`, and checks that every repo and branch exists. It
+doesn't check out or change anything in your repos.
+
+Your assistant can also read [AI_SETUP.md](AI_SETUP.md) directly from this repository. VS Code
+underlines mistakes in `branchdeck.json`, whoever wrote it.
 
 ## Config file
 
-Projects live in a JSON file. BranchDeck uses the first one it finds:
-
-1. The path in the `branchdeck.configPath` setting (`~` is allowed).
-2. `.vscode/branchdeck.json` in an open workspace folder.
-3. `~/.config/branchdeck/projects.json`.
+Projects live in `.vscode/branchdeck.json` in your workspace folder. In a multi-root workspace,
+BranchDeck uses the first folder that has one.
 
 If there isn't one yet, **Edit Projects File** creates it for you, with the repos it finds saved as a
 project called "Current".
@@ -59,8 +74,7 @@ project called "Current".
 - `projects` maps each project name to the branch each repo should be on. A project only touches
   the repos it lists, so "Release 2" above leaves `shared` alone.
 - `root` (optional) is the folder the repo paths start from. A relative `root` starts from the
-  workspace folder. For a file set with `configPath` it starts from the file's own folder, and for
-  the global file it starts from `~`.
+  workspace folder; `~` is allowed.
 - `repos` (optional) lists the repos to show in the tooltip and to save with "Save Current Branches
   as Project". Leave it out and BranchDeck finds the git repos under `root` itself, up to two levels
   deep.
@@ -90,31 +104,27 @@ Every git command that changes something is logged in the "BranchDeck" output ch
 
 ## Install
 
-BranchDeck has no build step and no dependencies, so the downloaded source runs as it is.
+### From the Marketplace
 
-### From the ZIP
+Open the Extensions view (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd>), search
+for **BranchDeck**, and click **Install**.
 
-1. On the GitHub page, click **Code**, then **Download ZIP**, and extract it. You get a folder
-   called `branchdeck-main`.
-2. Move that folder into your VS Code extensions folder:
-   - Windows: `%USERPROFILE%\.vscode\extensions`
-   - macOS and Linux: `~/.vscode/extensions`
-3. Restart VS Code. The `BranchDeck` button appears in the status bar.
+### From a .vsix file
 
-To uninstall, delete the folder and restart VS Code.
+1. Download the `.vsix` file from the latest
+   [release](https://github.com/eesawazir/branchdeck/releases/latest).
+2. In VS Code, open the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> +
+   <kbd>P</kbd>) and run **Extensions: Install from VSIX...**, then pick the file.
 
-### As a .vsix package
+Either way, the `BranchDeck` button appears in the status bar. Uninstall it from the Extensions view
+like any other extension.
 
-If you have Node.js 20 or later, you can build a package and install it like any other extension.
-In the extracted folder, run:
+## Changes in 0.2.0
 
-```sh
-npx @vscode/vsce@2 package
-code --install-extension branchdeck-0.1.0.vsix
-```
-
-You can also install the `.vsix` from inside VS Code: open the Command Palette with
-<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> and run **Extensions: Install from VSIX...**.
+BranchDeck now reads only `.vscode/branchdeck.json` in your workspace. The global
+`~/.config/branchdeck/projects.json` file and the `branchdeck.configPath` setting are gone. If you
+used either, move the file to `.vscode/branchdeck.json` in your workspace folder. If it had a
+relative `root`, check that it still points to your repos from there.
 
 ## What it doesn't do
 
