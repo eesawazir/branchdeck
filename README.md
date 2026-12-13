@@ -118,15 +118,3 @@ for **BranchDeck**, and click **Install**.
 
 Either way, the `BranchDeck` button appears in the status bar. Uninstall it from the Extensions view
 like any other extension.
-
-## Changes in 0.2.0
-
-BranchDeck now reads only `.vscode/branchdeck.json` in your workspace. The global
-`~/.config/branchdeck/projects.json` file and the `branchdeck.configPath` setting are gone. If you
-used either, move the file to `.vscode/branchdeck.json` in your workspace folder. If it had a
-relative `root`, check that it still points to your repos from there.
-
-## What it doesn't do
-
-BranchDeck switches branches and stops there. It won't pull, push, build, migrate or restart your
-server. It gets you to the right branches; the rest is up to you.
