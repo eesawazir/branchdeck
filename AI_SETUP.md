@@ -1,7 +1,7 @@
 # Set up BranchDeck projects
 
 You are helping a user set up BranchDeck, a VS Code extension that switches several git
-repositories to a saved combination of branches (a "project") in one click. Your job is to write
+repositories to a saved combination of branches (a "project") in two clicks. Your job is to write
 its config file, `.vscode/branchdeck.json`, so that it lists the user's repos and projects
 correctly.
 
