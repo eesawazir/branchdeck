@@ -36,6 +36,15 @@
           "description": "Branch name. Must exist locally or on origin."
         }
       }
+    },
+    "protected": {
+      "type": "array",
+      "description": "Projects to be careful on, such as production. When the repos are on a protected project, the BranchDeck button turns red.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
     }
   }
 }

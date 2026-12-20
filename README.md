@@ -26,9 +26,25 @@ You can also run these from the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> 
 | -------------------------------------------- | --------------------------------------------------- |
 | BranchDeck: Switch Project                   | Same as clicking the button                         |
 | BranchDeck: Save Current Branches as Project | Saves the branch each repo is on now, under a name  |
+| BranchDeck: Rename Project                   | Renames a project                                   |
+| BranchDeck: Delete Project                   | Removes a project; no repos or branches change      |
+| BranchDeck: Protect or Unprotect Project     | Turns the button red on a project, or back          |
 | BranchDeck: Edit Projects File               | Opens the config, or creates one if there isn't one |
 | BranchDeck: Copy AI Setup Prompt             | Copies a prompt that lets your AI write the config  |
 | BranchDeck: Refresh Status                   | Reads the repos again and updates the button        |
+
+## Manage projects
+
+Hover over a project in the BranchDeck menu to see its buttons:
+
+- **Rename** gives the project a new name. It keeps its place in the menu.
+- **Protect** marks a project you need to be careful on, such as production. When your repos are
+  on a protected project, the button turns red and shows a lock. Press the button again to
+  unprotect it.
+- **Delete** removes the project from `branchdeck.json`, after asking. Your repos and branches
+  aren't touched.
+
+The same actions are in the Command Palette.
 
 ## Set up with AI
 
@@ -67,7 +83,8 @@ project called "Current".
       "shared": "client-b"
     },
     "Release 2": { "frontend": "release-2", "backend": "release-2" }
-  }
+  },
+  "protected": ["Client A"]
 }
 ```
 
@@ -78,6 +95,8 @@ project called "Current".
 - `repos` (optional) lists the repos to show in the tooltip and to save with "Save Current Branches
   as Project". Leave it out and BranchDeck finds the git repos under `root` itself, up to two levels
   deep.
+- `protected` (optional) lists the projects to be careful on, such as production. The button turns
+  red on them.
 
 BranchDeck reads the file again on every click, so your edits take effect straight away.
 

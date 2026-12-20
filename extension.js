@@ -61,6 +61,15 @@ function activate(context) {
     workspaceConfigWatcher,
     vscode.commands.registerCommand("branchdeck.pick", pickProject),
     vscode.commands.registerCommand("branchdeck.saveCurrent", saveCurrentAsProject),
+    vscode.commands.registerCommand("branchdeck.renameProject", () =>
+      chooseAndManage("rename", "Rename project"),
+    ),
+    vscode.commands.registerCommand("branchdeck.deleteProject", () =>
+      chooseAndManage("delete", "Delete project"),
+    ),
+    vscode.commands.registerCommand("branchdeck.protectProject", () =>
+      chooseAndManage("protect", "Protect or unprotect project"),
+    ),
     vscode.commands.registerCommand("branchdeck.openConfig", openConfig),
     vscode.commands.registerCommand("branchdeck.copyAiPrompt", copyAiPrompt),
     vscode.commands.registerCommand("branchdeck.refresh", refreshStatus),
@@ -181,18 +190,31 @@ async function loadConfig() {
       throw new Error(`Project "${name}" must map repo paths to branch names.`);
     }
   }
+  const protectedList = raw.protected === undefined ? [] : raw.protected;
+  if (!Array.isArray(protectedList) || !protectedList.every((name) => typeof name === "string")) {
+    throw new Error(`"protected" in ${location.file} must be a list of project names.`);
+  }
 
   const root = path.resolve(location.baseDir, expandHome(raw.root || "."));
   const listedRepos = Array.isArray(raw.repos) ? raw.repos.map(String) : await discoverRepos(root);
   const projectRepos = Object.values(projects).flatMap((branches) => Object.keys(branches));
   const repos = [...new Set([...listedRepos, ...projectRepos])];
 
-  return { ...location, raw, root, repos, projects };
+  return { ...location, raw, root, repos, projects, protectedNames: new Set(protectedList) };
 }
 
 function writeConfig(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+}
+
+/** Write cfg back with new projects and protected names, leaving its other keys as they were. */
+function writeProjects(cfg, projects, protectedNames) {
+  const data = { ...cfg.raw, projects };
+  const names = [...protectedNames];
+  if (names.length) data.protected = names;
+  else delete data.protected;
+  writeConfig(cfg.file, data);
 }
 
 /**
@@ -333,12 +355,14 @@ async function refreshStatus() {
   } catch (error) {
     statusItem.text = "$(warning) BranchDeck";
     statusItem.tooltip = error.message;
+    statusItem.backgroundColor = undefined;
     return;
   }
 
   if (!cfg) {
     statusItem.text = "$(layers) BranchDeck";
     statusItem.tooltip = "No branchdeck.json found. Click to create one.";
+    statusItem.backgroundColor = undefined;
     updateHeadWatchers([]);
     return;
   }
@@ -347,9 +371,15 @@ async function refreshStatus() {
   updateHeadWatchers(Object.values(states));
 
   const current = matchProject(cfg.projects, states);
+  const isProtected = Boolean(current && cfg.protectedNames.has(current));
+  const icon = isProtected ? "$(lock)" : "$(layers)";
   const toPull = pullableStates(states).reduce((sum, state) => sum + state.behind, 0);
-  statusItem.text = `$(layers) ${current || "mixed"}${toPull ? ` $(arrow-down)${toPull}` : ""}`;
+  statusItem.text = `${icon} ${current || "mixed"}${toPull ? ` $(arrow-down)${toPull}` : ""}`;
   statusItem.tooltip = buildTooltip(cfg, states, current);
+  // Status bar items only take the theme's error or warning background, so protected is red.
+  statusItem.backgroundColor = isProtected
+    ? new vscode.ThemeColor("statusBarItem.errorBackground")
+    : undefined;
 }
 
 /** "↓2", "↑1", "↑1 ↓2 (diverged)" or "" for a repo's position against its upstream. */
@@ -363,7 +393,10 @@ function syncLabel(state) {
 
 function buildTooltip(cfg, states, current) {
   const tooltip = new vscode.MarkdownString();
-  tooltip.appendMarkdown(`**BranchDeck:** ${current || "mixed (no project matches)"}\n\n`);
+  const heading = current
+    ? `${current}${cfg.protectedNames.has(current) ? " (protected)" : ""}`
+    : "mixed (no project matches)";
+  tooltip.appendMarkdown(`**BranchDeck:** ${heading}\n\n`);
   tooltip.appendMarkdown("| Repo | Branch |\n|---|---|\n");
   for (const repo of cfg.repos) {
     const state = states[repo];
@@ -454,11 +487,14 @@ async function pickProject(options) {
     const changes = entries.filter(
       ([repo, branch]) => !states[repo] || states[repo].branch !== branch,
     );
+    const isProtected = cfg.protectedNames.has(name);
+    const status = changes.length ? `${plural(changes.length, "repo")} to switch` : "current";
     return {
       label: name === current ? `$(check) ${name}` : name,
-      description: changes.length ? `${plural(changes.length, "repo")} to switch` : "current",
+      description: isProtected ? `$(lock) protected · ${status}` : status,
       detail: entries.map(([repo, branch]) => `${repo} → ${branch}`).join("  ·  "),
       projectName: name,
+      buttons: projectButtons(isProtected),
     };
   });
 
@@ -483,15 +519,17 @@ async function pickProject(options) {
     { label: "$(sparkle) Set up projects with AI...", action: "ai" },
   ];
 
-  const picked = await vscode.window.showQuickPick(items, {
+  const result = await showMenu(items, {
     title: "BranchDeck",
-    placeHolder: projectItems.length
+    placeholder: projectItems.length
       ? "Switch all repos to the branches of a project"
       : "No projects yet: save the current branches as one",
     matchOnDetail: true,
   });
   await leaveStatusBarFocus(options);
-  if (!picked) return;
+  if (!result) return;
+  if (result.button) return manageProject(result.button.action, result.item.projectName);
+  const picked = result.item;
   if (picked.action === "pull") return pullRepos(toPull);
   if (picked.action === "save") return saveCurrentAsProject();
   if (picked.action === "edit") return openConfig();
@@ -550,6 +588,157 @@ async function saveCurrentAsProject() {
     `Saved "${projectName}" with ${plural(Object.keys(branches).length, "repo")}.${note}`,
   );
   scheduleRefresh();
+}
+
+/* ------------------------------------------------------------------ */
+/* Managing projects                                                   */
+/* ------------------------------------------------------------------ */
+
+/** The buttons shown on a project in the menu. `action` says what each one does. */
+function projectButtons(isProtected) {
+  return [
+    { iconPath: new vscode.ThemeIcon("edit"), tooltip: "Rename project", action: "rename" },
+    isProtected
+      ? { iconPath: new vscode.ThemeIcon("unlock"), tooltip: "Unprotect", action: "protect" }
+      : {
+          iconPath: new vscode.ThemeIcon("lock"),
+          tooltip: "Protect: the button turns red on this project",
+          action: "protect",
+        },
+    { iconPath: new vscode.ThemeIcon("trash"), tooltip: "Delete project", action: "delete" },
+  ];
+}
+
+/**
+ * A quick pick whose items can have buttons. Resolves to { item } when an item is chosen,
+ * { item, button } when one of its buttons is pressed, or undefined when closed.
+ */
+function showMenu(items, options) {
+  return new Promise((resolve) => {
+    const pick = vscode.window.createQuickPick();
+    Object.assign(pick, options, { items });
+    let result;
+    pick.onDidAccept(() => {
+      if (pick.selectedItems[0]) result = { item: pick.selectedItems[0] };
+      pick.hide();
+    });
+    pick.onDidTriggerItemButton(({ item, button }) => {
+      result = { item, button };
+      pick.hide();
+    });
+    pick.onDidHide(() => {
+      pick.dispose();
+      resolve(result);
+    });
+    pick.show();
+  });
+}
+
+/** Run a project action ("rename", "delete" or "protect") on a freshly read config. */
+async function manageProject(action, projectName) {
+  let cfg;
+  try {
+    cfg = await loadConfig();
+  } catch (error) {
+    vscode.window.showErrorMessage(error.message);
+    return;
+  }
+  if (!cfg || !cfg.projects[projectName]) {
+    vscode.window.showWarningMessage(`Project "${projectName}" no longer exists.`);
+    return;
+  }
+  if (action === "rename") await renameProject(cfg, projectName);
+  if (action === "delete") await deleteProject(cfg, projectName);
+  if (action === "protect") await toggleProtected(cfg, projectName);
+  scheduleRefresh();
+}
+
+/** Command Palette version of a project button: choose the project first. */
+async function chooseAndManage(action, title) {
+  let cfg;
+  try {
+    cfg = await loadConfig();
+  } catch (error) {
+    vscode.window.showErrorMessage(error.message);
+    return;
+  }
+  const names = cfg ? Object.keys(cfg.projects) : [];
+  if (!names.length) {
+    vscode.window.showInformationMessage("There are no projects yet.");
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(
+    names.map((name) => ({
+      label: name,
+      description: cfg.protectedNames.has(name) ? "$(lock) protected" : "",
+      projectName: name,
+    })),
+    { title, placeHolder: "Choose a project" },
+  );
+  if (picked) await manageProject(action, picked.projectName);
+}
+
+async function renameProject(cfg, oldName) {
+  const name = await vscode.window.showInputBox({
+    title: `Rename "${oldName}"`,
+    prompt: "New project name",
+    value: oldName,
+    ignoreFocusOut: true,
+    validateInput: (value) => {
+      const trimmed = value.trim();
+      if (!trimmed) return "Enter a name";
+      if (trimmed !== oldName && cfg.projects[trimmed]) return `"${trimmed}" already exists`;
+      return null;
+    },
+  });
+  if (name === undefined) return;
+  const newName = name.trim();
+  if (!newName || newName === oldName || cfg.projects[newName]) return;
+
+  // Rebuild the object so the project keeps its place in the menu.
+  const projects = Object.fromEntries(
+    Object.entries(cfg.projects).map(([key, branches]) => [
+      key === oldName ? newName : key,
+      branches,
+    ]),
+  );
+  const protectedNames = [...cfg.protectedNames].map((key) => (key === oldName ? newName : key));
+  writeProjects(cfg, projects, protectedNames);
+  log(`Renamed project "${oldName}" to "${newName}" in ${cfg.file}`);
+  vscode.window.showInformationMessage(`Renamed "${oldName}" to "${newName}".`);
+}
+
+async function deleteProject(cfg, projectName) {
+  const choice = await vscode.window.showWarningMessage(
+    `Delete project "${projectName}"?`,
+    {
+      modal: true,
+      detail: "It is removed from branchdeck.json. No repos or branches are changed.",
+    },
+    "Delete",
+  );
+  if (choice !== "Delete") return;
+
+  const projects = { ...cfg.projects };
+  delete projects[projectName];
+  const protectedNames = [...cfg.protectedNames].filter((key) => key !== projectName);
+  writeProjects(cfg, projects, protectedNames);
+  log(`Deleted project "${projectName}" from ${cfg.file}`);
+  vscode.window.showInformationMessage(`Deleted "${projectName}".`);
+}
+
+async function toggleProtected(cfg, projectName) {
+  const names = new Set(cfg.protectedNames);
+  const nowProtected = !names.has(projectName);
+  if (nowProtected) names.add(projectName);
+  else names.delete(projectName);
+  writeProjects(cfg, cfg.projects, names);
+  log(`${nowProtected ? "Protected" : "Unprotected"} project "${projectName}" in ${cfg.file}`);
+  vscode.window.showInformationMessage(
+    nowProtected
+      ? `"${projectName}" is protected: the button turns red on it.`
+      : `"${projectName}" is no longer protected.`,
+  );
 }
 
 /** Open the config, creating a starter file from the current branches when none exists. */

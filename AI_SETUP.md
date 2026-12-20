@@ -29,7 +29,8 @@ correctly.
       "shared": "client-b"
     },
     "Release 2": { "frontend": "release-2", "backend": "release-2" }
-  }
+  },
+  "protected": ["Client A"]
 }
 ```
 
@@ -44,6 +45,9 @@ correctly.
   - Repo paths must match the entries in `repos` exactly.
   - A project only switches the repos it lists. Leave a repo out of a project if it should stay
     on whatever branch it's on.
+- `protected` (optional, array of strings): names of projects the user wants to be careful on,
+  such as production. BranchDeck turns its button red on them.
+  Only add a project here if the user agrees to it.
 - No other top-level keys are allowed. The file must be plain JSON: no comments, no trailing
   commas.
 
@@ -66,7 +70,8 @@ correctly.
    several repos (`uat`, `production`, `release-2.0`), or names that share a client or feature
    (`client-a`, `frontend-client-b`). Show the user a short table of the proposed projects, one row
    per project and one column per repo, and ask them to confirm, rename, add or remove projects.
-   If you can't tell which branch a repo should use for a project, ask.
+   If you can't tell which branch a repo should use for a project, ask. Also ask whether any of
+   them, such as production, should be protected.
 4. **Write `.vscode/branchdeck.json`** with the confirmed projects. Format it with 2-space
    indentation.
 5. **Check your work:**

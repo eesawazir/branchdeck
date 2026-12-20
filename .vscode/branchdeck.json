@@ -11,5 +11,6 @@
       "shared": "client-b"
     },
     "Release 2.0": { "frontend": "release-2.0", "backend": "release-2.0", "shared": "main" }
-  }
+  },
+  "protected": ["Client A Live"]
 }
