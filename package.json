@@ -2,7 +2,7 @@
   "name": "branchdeck",
   "displayName": "BranchDeck: Multi-Repo Branch Switcher",
   "description": "Switch several git repositories to the branches of a named project in two clicks.",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "publisher": "eesawazir",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -24,6 +24,9 @@
   "keywords": [
     "git",
     "branch",
+    "deck",
+    "branch deck",
+    "branchdeck",
     "multi-repo",
     "checkout",
     "workspace"

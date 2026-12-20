@@ -14,7 +14,6 @@ const AI_PROMPT_MAX_BRANCHES = 200;
 const STASH_PREFIX = "branchdeck:";
 const GIT_TIMEOUT_MS = 60000;
 const DISCOVERY_DEPTH = 2;
-const SKIP_DIRS = new Set(["node_modules", "env", "venv", "__pycache__"]);
 const IN_PROGRESS_MARKERS = [
   ["MERGE_HEAD", "merge"],
   ["rebase-merge", "rebase"],
@@ -99,7 +98,7 @@ function plural(count, word) {
  * Run a git command. Never rejects: the result carries ok/stdout/stderr.
  * Read-only calls are logged only when they fail, to keep the output channel readable.
  */
-function git(cwd, args, { logAlways = false } = {}) {
+function git(cwd, args, { logAlways = false, quiet = false } = {}) {
   return new Promise((resolve) => {
     const options = {
       cwd,
@@ -113,7 +112,7 @@ function git(cwd, args, { logAlways = false } = {}) {
         stdout: String(stdout || "").trim(),
         stderr: String(stderr || "").trim() || (error ? error.message : ""),
       };
-      if (logAlways || !result.ok) {
+      if (logAlways || (!result.ok && !quiet)) {
         log(`${path.basename(cwd)}$ git ${args.join(" ")} -> ${result.ok ? "ok" : "FAILED"}`);
         const detail = result.ok ? result.stdout : result.stderr;
         if (detail) log(detail.replace(/^/gm, "    "));
@@ -154,7 +153,7 @@ function defaultConfigLocation() {
 /**
  * Load and validate the config. Returns null when no config exists; throws on invalid JSON.
  */
-function loadConfig() {
+async function loadConfig() {
   const location = locateConfig();
   if (!location || !fs.existsSync(location.file)) return null;
 
@@ -184,7 +183,7 @@ function loadConfig() {
   }
 
   const root = path.resolve(location.baseDir, expandHome(raw.root || "."));
-  const listedRepos = Array.isArray(raw.repos) ? raw.repos.map(String) : discoverRepos(root);
+  const listedRepos = Array.isArray(raw.repos) ? raw.repos.map(String) : await discoverRepos(root);
   const projectRepos = Object.values(projects).flatMap((branches) => Object.keys(branches));
   const repos = [...new Set([...listedRepos, ...projectRepos])];
 
@@ -196,12 +195,16 @@ function writeConfig(file, data) {
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, "utf8");
 }
 
-/** Find git repositories under root, up to DISCOVERY_DEPTH levels deep. */
-function discoverRepos(root) {
-  const found = [];
+/**
+ * Find git repositories under root, up to DISCOVERY_DEPTH levels deep. A folder with a .git entry
+ * only counts if git confirms it is the top of a repo with at least one commit, so an empty or
+ * broken .git, or a repo with no branches yet, is left out.
+ */
+async function discoverRepos(root) {
+  const candidates = [];
   const walk = (dir, depth) => {
     if (fs.existsSync(path.join(dir, ".git"))) {
-      found.push(path.relative(root, dir) || ".");
+      candidates.push(dir);
       return;
     }
     if (depth >= DISCOVERY_DEPTH) return;
@@ -212,12 +215,23 @@ function discoverRepos(root) {
       return;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       walk(path.join(dir, entry.name), depth + 1);
     }
   };
   walk(root, 0);
-  return found.sort();
+  const usable = await Promise.all(candidates.map(isUsableRepo));
+  return candidates
+    .filter((_, index) => usable[index])
+    .map((dir) => path.relative(root, dir) || ".")
+    .sort();
+}
+
+/** True when dir is the top-level folder of a git repo that has at least one commit. */
+async function isUsableRepo(dir) {
+  const cdup = await git(dir, ["rev-parse", "--show-cdup"], { quiet: true });
+  if (!cdup.ok || cdup.stdout !== "") return false;
+  return (await git(dir, ["rev-parse", "--verify", "-q", "HEAD"], { quiet: true })).ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,18 +246,41 @@ async function readHead(repoPath) {
   return { name: sha.ok ? sha.stdout : "", detached: true };
 }
 
-async function countChanges(repoPath) {
-  const status = await git(repoPath, ["status", "--porcelain", "--untracked-files=no"]);
-  return status.ok && status.stdout ? status.stdout.split("\n").length : 0;
+/**
+ * Uncommitted changes to tracked files, plus how far the branch is ahead of and behind its
+ * upstream as of the last fetch (upstream is null when the branch has none). Never fetches.
+ */
+async function readStatus(repoPath) {
+  const status = await git(repoPath, [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--untracked-files=no",
+  ]);
+  const result = { dirty: 0, upstream: null, ahead: 0, behind: 0 };
+  if (!status.ok || !status.stdout) return result;
+  for (const line of status.stdout.split("\n")) {
+    if (line.startsWith("# branch.upstream ")) result.upstream = line.slice(18);
+    else if (line.startsWith("# branch.ab ")) {
+      const [ahead, behind] = line.slice(12).split(" ");
+      result.ahead = Math.abs(Number(ahead));
+      result.behind = Math.abs(Number(behind));
+    } else if (!line.startsWith("#")) result.dirty += 1;
+  }
+  return result;
 }
 
-/** Read branch, dirty count and git dir of one repo. */
+async function countChanges(repoPath) {
+  return (await readStatus(repoPath)).dirty;
+}
+
+/** Read branch, dirty count, upstream counts and git dir of one repo. */
 async function readRepoState(root, repo) {
   const repoPath = path.resolve(root, repo);
   if (!fs.existsSync(repoPath)) return { repo, repoPath, missing: true };
   const gitDir = await git(repoPath, ["rev-parse", "--absolute-git-dir"]);
   if (!gitDir.ok) return { repo, repoPath, missing: true };
-  const [head, dirty] = await Promise.all([readHead(repoPath), countChanges(repoPath)]);
+  const [head, status] = await Promise.all([readHead(repoPath), readStatus(repoPath)]);
   return {
     repo,
     repoPath,
@@ -251,8 +288,15 @@ async function readRepoState(root, repo) {
     branch: head.detached ? null : head.name,
     head: head.name,
     detached: head.detached,
-    dirty,
+    ...status,
   };
+}
+
+/** Repos on a branch that is behind its upstream with no local commits of its own. */
+function pullableStates(states) {
+  return Object.values(states).filter(
+    (state) => state.branch && state.upstream && state.behind > 0 && state.ahead === 0,
+  );
 }
 
 async function readStates(cfg) {
@@ -285,7 +329,7 @@ function matchProject(projects, states) {
 async function refreshStatus() {
   let cfg;
   try {
-    cfg = loadConfig();
+    cfg = await loadConfig();
   } catch (error) {
     statusItem.text = "$(warning) BranchDeck";
     statusItem.tooltip = error.message;
@@ -303,8 +347,18 @@ async function refreshStatus() {
   updateHeadWatchers(Object.values(states));
 
   const current = matchProject(cfg.projects, states);
-  statusItem.text = `$(layers) ${current || "mixed"}`;
+  const toPull = pullableStates(states).reduce((sum, state) => sum + state.behind, 0);
+  statusItem.text = `$(layers) ${current || "mixed"}${toPull ? ` $(arrow-down)${toPull}` : ""}`;
   statusItem.tooltip = buildTooltip(cfg, states, current);
+}
+
+/** "↓2", "↑1", "↑1 ↓2 (diverged)" or "" for a repo's position against its upstream. */
+function syncLabel(state) {
+  if (!state || !state.upstream) return "";
+  if (state.ahead && state.behind) return `↑${state.ahead} ↓${state.behind} (diverged)`;
+  if (state.behind) return `↓${state.behind}`;
+  if (state.ahead) return `↑${state.ahead}`;
+  return "";
 }
 
 function buildTooltip(cfg, states, current) {
@@ -317,8 +371,12 @@ function buildTooltip(cfg, states, current) {
     if (!state || state.missing) branch = "_not found_";
     else if (state.detached) branch = `detached \`${state.head.slice(0, 8)}\``;
     else branch = `\`${state.branch}\``;
+    const sync = syncLabel(state) ? ` ${syncLabel(state)}` : "";
     const dirty = state && state.dirty ? ` ⚠ ${plural(state.dirty, "change")}` : "";
-    tooltip.appendMarkdown(`| \`${repo}\` | ${branch}${dirty} |\n`);
+    tooltip.appendMarkdown(`| \`${repo}\` | ${branch}${sync}${dirty} |\n`);
+  }
+  if (Object.values(states).some((state) => syncLabel(state))) {
+    tooltip.appendMarkdown("\n↓ commits to pull, ↑ commits to push, as of the last fetch.\n");
   }
   tooltip.appendMarkdown(`\nClick to switch project. Config: \`${cfg.file}\``);
   return tooltip;
@@ -367,7 +425,7 @@ async function leaveStatusBarFocus(options) {
 async function pickProject(options) {
   let cfg;
   try {
-    cfg = loadConfig();
+    cfg = await loadConfig();
   } catch (error) {
     const choice = await vscode.window.showErrorMessage(error.message, "Open Config");
     if (choice) openConfigFile(locateConfig().file);
@@ -404,7 +462,20 @@ async function pickProject(options) {
     };
   });
 
+  const toPull = pullableStates(states);
+  const pullItems = toPull.length
+    ? [
+        {
+          label: `$(arrow-down) Pull ${plural(toPull.length, "repo")}`,
+          description: toPull.map((state) => `${state.repo} ↓${state.behind}`).join("  ·  "),
+          action: "pull",
+        },
+        { label: "", kind: vscode.QuickPickItemKind.Separator },
+      ]
+    : [];
+
   const items = [
+    ...pullItems,
     ...projectItems,
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     { label: "$(add) Save current branches as project...", action: "save" },
@@ -421,6 +492,7 @@ async function pickProject(options) {
   });
   await leaveStatusBarFocus(options);
   if (!picked) return;
+  if (picked.action === "pull") return pullRepos(toPull);
   if (picked.action === "save") return saveCurrentAsProject();
   if (picked.action === "edit") return openConfig();
   if (picked.action === "ai") return copyAiPrompt();
@@ -431,7 +503,7 @@ async function pickProject(options) {
 async function saveCurrentAsProject() {
   let cfg;
   try {
-    cfg = loadConfig();
+    cfg = await loadConfig();
   } catch (error) {
     vscode.window.showErrorMessage(error.message);
     return;
@@ -489,7 +561,7 @@ async function openConfig() {
       vscode.window.showInformationMessage(NO_FOLDER_MESSAGE);
       return;
     }
-    const repos = discoverRepos(location.baseDir);
+    const repos = await discoverRepos(location.baseDir);
     const branches = {};
     for (const repo of repos) {
       const head = await readHead(path.resolve(location.baseDir, repo));
@@ -528,7 +600,8 @@ async function describeRepo(root, repo) {
   const remote = [];
   for (const ref of refs.ok && refs.stdout ? refs.stdout.split("\n") : []) {
     if (ref.startsWith("refs/heads/")) local.push(ref.slice("refs/heads/".length));
-    else if (ref !== "refs/remotes/origin/HEAD") remote.push(ref.slice("refs/remotes/origin/".length));
+    else if (ref !== "refs/remotes/origin/HEAD")
+      remote.push(ref.slice("refs/remotes/origin/".length));
   }
   const originOnly = remote.filter((branch) => !local.includes(branch));
 
@@ -537,7 +610,9 @@ async function describeRepo(root, repo) {
     const more = branches.length - shown.length;
     return shown.join(", ") + (more > 0 ? `, and ${more} more` : "") || "none";
   };
-  const current = head.detached ? `detached at \`${head.name.slice(0, 8)}\`` : `on \`${head.name}\``;
+  const current = head.detached
+    ? `detached at \`${head.name.slice(0, 8)}\``
+    : `on \`${head.name}\``;
   return [
     `- \`${repo}\`: currently ${current}`,
     `  - Local branches: ${list(local)}`,
@@ -564,13 +639,13 @@ async function copyAiPrompt() {
   // An unreadable or invalid config still goes into the prompt so the AI can fix it.
   let cfg = null;
   try {
-    cfg = loadConfig();
+    cfg = await loadConfig();
   } catch {
     cfg = null;
   }
   const existing = fs.existsSync(location.file) ? fs.readFileSync(location.file, "utf8") : null;
   const root = cfg ? cfg.root : location.baseDir;
-  const repos = cfg ? cfg.repos : discoverRepos(location.baseDir);
+  const repos = cfg ? cfg.repos : await discoverRepos(location.baseDir);
 
   const prompt = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: "Reading repos for the AI prompt" },
@@ -585,7 +660,9 @@ async function copyAiPrompt() {
         "",
         `- Workspace folder: \`${location.baseDir}\``,
         `- Config file: \`${location.file}\` (${
-          existing === null ? "doesn't exist yet: create it" : "exists: edit it and keep its projects"
+          existing === null
+            ? "doesn't exist yet: create it"
+            : "exists: edit it and keep its projects"
         })`,
         `- Repo paths below are relative to: \`${root}\``,
         "",
@@ -595,7 +672,8 @@ async function copyAiPrompt() {
       }
       lines.push("Repos:", "");
       if (repoLines.length) lines.push(...repoLines);
-      else lines.push("- No git repos found within two levels. Ask the user where their repos are.");
+      else
+        lines.push("- No git repos found within two levels. Ask the user where their repos are.");
       return `${lines.join("\n")}\n`;
     },
   );
@@ -694,14 +772,25 @@ async function switchTo(cfg, projectName) {
     return;
   }
   switching = true;
+  let outcome;
   try {
-    await runSwitch(cfg, projectName);
+    outcome = await runSwitch(cfg, projectName);
   } finally {
     switching = false;
     scheduleRefresh();
   }
+  if (!outcome) return;
+  // Outside the switch lock: the stash offer waits on the user, and a pull takes the lock itself.
+  await Promise.all([
+    offerStashRestore(outcome.switched),
+    fetchProject(projectName, outcome.plans),
+  ]);
 }
 
+/**
+ * Check, stash and check out. Returns { plans, switched } once every repo is on the project's
+ * branches, or undefined when the switch was refused, cancelled or failed.
+ */
 async function runSwitch(cfg, projectName) {
   const entries = Object.entries(cfg.projects[projectName] || {});
   if (!entries.length) {
@@ -727,7 +816,7 @@ async function runSwitch(cfg, projectName) {
   const toSwitch = plans.filter((plan) => plan.mode !== "skip");
   if (!toSwitch.length) {
     vscode.window.showInformationMessage(`Already on ${projectName}.`);
-    return;
+    return { plans, switched: [] };
   }
 
   const dirtyPlans = toSwitch.filter((plan) => plan.dirty);
@@ -763,7 +852,7 @@ async function runSwitch(cfg, projectName) {
   vscode.window.showInformationMessage(
     `Switched to ${projectName}: ${plural(result.switched.length, "repo")} changed${stashNote}.`,
   );
-  await offerStashRestore(result.switched);
+  return { plans, switched: result.switched };
 }
 
 /** Stash dirty repos, then check out each repo in order. Stops at the first failure. */
@@ -891,6 +980,73 @@ async function offerStashRestore(switched) {
     );
   }
   scheduleRefresh();
+}
+
+/* ------------------------------------------------------------------ */
+/* Fetch and pull                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Fetch the upstream of the branch a repo was switched to. Skips branches with no upstream. */
+async function fetchUpstream(plan) {
+  const { repoPath, target } = plan;
+  const remote = await git(repoPath, ["config", `branch.${target}.remote`], { quiet: true });
+  const merge = await git(repoPath, ["config", `branch.${target}.merge`], { quiet: true });
+  if (!remote.ok || !merge.ok || remote.stdout === ".") return;
+  await git(repoPath, ["fetch", "--quiet", remote.stdout, merge.stdout], { logAlways: true });
+}
+
+/**
+ * After a switch, fetch every repo's upstream so the status bar and menu show what can be pulled.
+ * Failures are logged; the counts then reflect the previous fetch.
+ */
+async function fetchProject(projectName, plans) {
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: `BranchDeck: fetching ${projectName}` },
+    () => Promise.all(plans.map(fetchUpstream)),
+  );
+  scheduleRefresh();
+}
+
+/** Fast-forward each repo to its upstream. Never merges or rebases. */
+async function pullRepos(states) {
+  if (switching) {
+    vscode.window.showWarningMessage("A project switch is running. Pull again after it ends.");
+    return;
+  }
+  switching = true;
+  const problems = [];
+  try {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Pulling" },
+      async (progress) => {
+        for (const state of states) {
+          progress.report({ message: state.repo });
+          const head = await readHead(state.repoPath);
+          if (head.detached || head.name !== state.branch) {
+            problems.push(`${state.repo}: no longer on ${state.branch}, skipped`);
+            continue;
+          }
+          const result = await git(state.repoPath, ["merge", "--ff-only", "@{upstream}"], {
+            logAlways: true,
+          });
+          if (!result.ok) problems.push(`${state.repo}: ${result.stderr}`);
+        }
+      },
+    );
+  } finally {
+    switching = false;
+    scheduleRefresh();
+  }
+
+  const pulled = states.length - problems.length;
+  if (problems.length) {
+    vscode.window.showWarningMessage(`Pulled ${pulled} of ${plural(states.length, "repo")}.`, {
+      modal: true,
+      detail: problems.join("\n"),
+    });
+  } else {
+    vscode.window.showInformationMessage(`Pulled ${plural(pulled, "repo")}.`);
+  }
 }
 
 module.exports = { activate, deactivate };

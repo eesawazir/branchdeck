@@ -23,7 +23,11 @@ correctly.
   "repos": ["frontend", "backend", "shared"],
   "projects": {
     "Client A": { "frontend": "client-a", "backend": "production", "shared": "main" },
-    "Client B": { "frontend": "frontend-client-b", "backend": "backend-client-b", "shared": "client-b" },
+    "Client B": {
+      "frontend": "frontend-client-b",
+      "backend": "backend-client-b",
+      "shared": "client-b"
+    },
     "Release 2": { "frontend": "release-2", "backend": "release-2" }
   }
 }
@@ -46,8 +50,9 @@ correctly.
 ## Steps
 
 1. **Find the repos.** Look for folders containing `.git` under the workspace folder, up to two
-   levels deep. Skip hidden folders and `node_modules`, `env`, `venv` and `__pycache__`. If they all
-   share a parent folder (e.g. `apps/`), make that the `root`.
+   levels deep, skipping hidden folders. Only keep a folder if it is the top of its repo
+   (`git rev-parse --show-cdup` prints nothing) and has at least one commit. If they all share a
+   parent folder (e.g. `apps/`), make that the `root`.
 2. **List each repo's branches:**
 
    ```sh
@@ -56,6 +61,7 @@ correctly.
 
    Remote branches show as `origin/<name>`. In the config, write them without the `origin/` prefix;
    BranchDeck creates the local branch when it switches.
+
 3. **Propose projects.** Group branches that look like they belong together: the same name in
    several repos (`uat`, `production`, `release-2.0`), or names that share a client or feature
    (`client-a`, `frontend-client-b`). Show the user a short table of the proposed projects, one row
@@ -64,11 +70,14 @@ correctly.
 4. **Write `.vscode/branchdeck.json`** with the confirmed projects. Format it with 2-space
    indentation.
 5. **Check your work:**
+
    - The file parses as JSON.
    - Every path in `repos` and in each project exists under `root` and is a git repository.
    - Every branch exists: `git -C <repo> show-ref --verify refs/heads/<branch>` or
      `refs/remotes/origin/<branch>` succeeds.
+
    Fix any problem and check again before you finish.
+
 6. **Tell the user** which projects you created, and that they can now click the BranchDeck
    button in the VS Code status bar and pick one. BranchDeck rereads the file on every click, so
    there is no need to reload.
