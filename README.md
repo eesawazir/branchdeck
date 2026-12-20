@@ -98,13 +98,14 @@ which puts the repos already switched back on their previous branches. BranchDec
 stash on its own.
 
 When you later switch back to a branch you stashed changes on, BranchDeck offers **Restore Stashed
-Changes**, which runs `git stash pop` for you.
+Changes**, which runs `git stash pop` for you. A repo that has moved to another branch since then
+is skipped, so a stash is never restored onto the wrong branch.
 
 After every switch, BranchDeck fetches the upstream of each repo's branch. When repos are behind,
 the button shows how many commits there are to pull (`↓3`), the tooltip shows each repo's count,
-and the BranchDeck menu starts with **Pull**, which fast-forwards them. A repo that also has local
-commits is marked as diverged and never pulled for you; merge or rebase it yourself. Nothing is
-pulled unless you choose **Pull**.
+and the BranchDeck menu has a **Pull** item below the projects, which fast-forwards them. A repo
+that also has local commits is marked as diverged and never pulled for you; merge or rebase it
+yourself. Nothing is pulled unless you choose **Pull**.
 
 Every git command that changes something is logged in the "BranchDeck" output channel.
 

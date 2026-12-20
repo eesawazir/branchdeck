@@ -463,6 +463,7 @@ async function pickProject(options) {
   });
 
   const toPull = pullableStates(states);
+  // Below the projects, so the item selected when the menu opens is always a project.
   const pullItems = toPull.length
     ? [
         {
@@ -470,14 +471,13 @@ async function pickProject(options) {
           description: toPull.map((state) => `${state.repo} ↓${state.behind}`).join("  ·  "),
           action: "pull",
         },
-        { label: "", kind: vscode.QuickPickItemKind.Separator },
       ]
     : [];
 
   const items = [
-    ...pullItems,
     ...projectItems,
     { label: "", kind: vscode.QuickPickItemKind.Separator },
+    ...pullItems,
     { label: "$(add) Save current branches as project...", action: "save" },
     { label: "$(edit) Edit projects file", action: "edit" },
     { label: "$(sparkle) Set up projects with AI...", action: "ai" },
@@ -956,17 +956,34 @@ async function offerStashRestore(switched) {
   );
   if (!choice) return;
 
-  const problems = [];
-  for (const { plan, stash } of found) {
-    const current = (await findReturnStashes(plan.repoPath, plan.target)).find(
-      (entry) => entry.sha === stash.sha,
+  // The offer can be answered long after the switch, so another switch may have run since.
+  if (switching) {
+    vscode.window.showWarningMessage(
+      "A project switch is running. Nothing was restored; the stashes are kept in git stash list.",
     );
-    if (!current) {
-      problems.push(`${plan.repo}: stash no longer exists`);
-      continue;
+    return;
+  }
+  switching = true;
+  const problems = [];
+  try {
+    for (const { plan, stash } of found) {
+      const head = await readHead(plan.repoPath);
+      if (head.detached || head.name !== plan.target) {
+        problems.push(`${plan.repo}: no longer on ${plan.target}, skipped`);
+        continue;
+      }
+      const current = (await findReturnStashes(plan.repoPath, plan.target)).find(
+        (entry) => entry.sha === stash.sha,
+      );
+      if (!current) {
+        problems.push(`${plan.repo}: stash no longer exists`);
+        continue;
+      }
+      const result = await git(plan.repoPath, ["stash", "pop", current.ref], { logAlways: true });
+      if (!result.ok) problems.push(`${plan.repo}: ${result.stderr}`);
     }
-    const result = await git(plan.repoPath, ["stash", "pop", current.ref], { logAlways: true });
-    if (!result.ok) problems.push(`${plan.repo}: ${result.stderr}`);
+  } finally {
+    switching = false;
   }
 
   if (problems.length) {
