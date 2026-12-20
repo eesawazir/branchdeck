@@ -115,6 +115,11 @@ Every git command that changes something is logged in the "BranchDeck" output ch
 Open the Extensions view (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd>), search
 for **BranchDeck**, and click **Install**.
 
+BranchDeck is published to both the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=eesawazir.branchdeck)
+and [Open VSX](https://open-vsx.org/extension/eesawazir/branchdeck), so it shows up in VS Code and
+in editors that use Open VSX instead.
+
 ### From a .vsix file
 
 1. Download the `.vsix` file from the latest

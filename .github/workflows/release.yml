@@ -1,8 +1,12 @@
 # Builds the .vsix when a version tag (e.g. v0.2.3) is pushed, attaches it to a GitHub Release,
-# and publishes it to the VS Code Marketplace with Trusted Publishing (no stored token).
+# and publishes it to the VS Code Marketplace and to Open VSX (used by editors that can't use the
+# Marketplace).
 # The Marketplace trusts this workflow through the publisher's Trusted Publishing policy, which names
 # this repository and this file (release.yml). Renaming the file breaks publishing until the policy
 # is updated.
+# Open VSX uses the OVSX_PAT secret while it exists. Once the eesawazir namespace is owned and this
+# workflow is registered as its trusted publisher, delete the secret: ovsx then uses Trusted
+# Publishing instead, because a token always takes precedence over it.
 name: Release
 
 on:
@@ -12,7 +16,7 @@ on:
 
 permissions:
   contents: write # create the GitHub Release
-  id-token: write # let vsce exchange GitHub's OIDC token for a Marketplace credential
+  id-token: write # let vsce and ovsx exchange GitHub's OIDC token for a publishing credential
 
 jobs:
   release:
@@ -42,3 +46,8 @@ jobs:
 
       - name: Publish to the Marketplace
         run: npx --yes @vscode/vsce@4 publish --oidc --packagePath ./*.vsix
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx@1.5.0 publish --packagePath ./*.vsix
