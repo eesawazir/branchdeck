@@ -17,8 +17,16 @@ are safe to.
 1. Click the BranchDeck button in the status bar: <img src="https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/button.png" alt="BranchDeck status bar button" height="24" align="absmiddle">
 2. Pick a project.
 
+![The BranchDeck menu, listing each project with the branch every repo will move to](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/menu.png)
+
+Each project in the menu shows where every repo will go and how many repos actually have to move.
+The project you're on is ticked, protected projects show a lock, and **Pull** appears when your
+repos are behind origin.
+
 The button shows the project your repos are currently on, or `mixed` if they don't match any
 project. Hover over it to see each repo's branch and any uncommitted changes.
+
+![The button's tooltip, showing each repo's branch and the commits waiting to be pulled](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/tooltip.png)
 
 You can also run these from the Command Palette (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>):
 
@@ -98,7 +106,10 @@ project called "Current".
 - `protected` (optional) lists the projects to be careful on, such as production. The button turns
   red on them.
 
-BranchDeck reads the file again on every click, so your edits take effect straight away.
+BranchDeck reads the file again on every click, so your edits take effect straight away. VS Code
+checks the file as you type and explains anything BranchDeck can't use:
+
+![A mistake in branchdeck.json underlined, with VS Code explaining what it expected](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/config-error.png)
 
 ## How it keeps your repos safe
 
@@ -108,25 +119,34 @@ exist. If the branch is only on `origin`, BranchDeck creates a local branch that
 one `git fetch` if needed. If any check fails, nothing is switched and you see every problem at
 once.
 
-If a repo has uncommitted changes to tracked files, you can cancel or choose **Stash & Switch**.
-You then type a stash message (<kbd>Esc</kbd> cancels the whole switch), and each repo with changes gets a
-stash named `branchdeck: <old branch> | <your message>`. Untracked files are left where they are.
-
 The repos are then switched one at a time. If one fails, the switch stops and offers **Roll Back**,
-which puts the repos already switched back on their previous branches. BranchDeck never deletes a
-stash on its own.
+which puts the repos already switched back on their previous branches.
+
+Every git command that changes something is logged in the "BranchDeck" output channel.
+
+### Uncommitted changes
+
+If a repo has uncommitted changes to tracked files, you can cancel or choose **Stash & Switch**.
+
+![The Stash & Switch prompt, listing each repo with uncommitted changes](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/stash.png)
+
+You then type a stash message (<kbd>Esc</kbd> cancels the whole switch), and each repo with changes
+gets a stash named `branchdeck: <old branch> | <your message>`. Untracked files are left where they
+are. BranchDeck never deletes a stash on its own.
 
 When you later switch back to a branch you stashed changes on, BranchDeck offers **Restore Stashed
 Changes**, which runs `git stash pop` for you. A repo that has moved to another branch since then
 is skipped, so a stash is never restored onto the wrong branch.
+
+![The offer to restore the changes stashed when the branches were last left](https://raw.githubusercontent.com/eesawazir/branchdeck/main/images/restore.png)
+
+### Pulling
 
 After every switch, BranchDeck fetches the upstream of each repo's branch. When repos are behind,
 the button shows how many commits there are to pull (`↓3`), the tooltip shows each repo's count,
 and the BranchDeck menu has a **Pull** item below the projects, which fast-forwards them. A repo
 that also has local commits is marked as diverged and never pulled for you; merge or rebase it
 yourself. Nothing is pulled unless you choose **Pull**.
-
-Every git command that changes something is logged in the "BranchDeck" output channel.
 
 ## Install
 

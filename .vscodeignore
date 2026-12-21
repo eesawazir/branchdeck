@@ -6,3 +6,5 @@ demo/**
 .github/**
 images/demo.gif
 test/**
+images/*.png
+!images/icon.png
