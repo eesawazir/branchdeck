@@ -1,5 +1,12 @@
 # BranchDeck
 
+[![Tests](https://img.shields.io/github/actions/workflow/status/eesawazir/branchdeck/test.yml?branch=main&label=Tests)](https://github.com/eesawazir/branchdeck/actions/workflows/test.yml)
+[![Version](https://img.shields.io/github/v/release/eesawazir/branchdeck?label=Version)](https://github.com/eesawazir/branchdeck/releases/latest)
+[![Install from the VS Marketplace](https://img.shields.io/badge/VS%20Marketplace-Install-007ACC)](https://marketplace.visualstudio.com/items?itemName=eesawazir.branchdeck)
+[![Install from Open VSX](https://img.shields.io/badge/Open%20VSX-Install-A60EE5)](https://open-vsx.org/extension/eesawazir/branchdeck)
+[![Open VSX downloads](https://img.shields.io/open-vsx/dt/eesawazir/branchdeck?label=Open%20VSX%20downloads)](https://open-vsx.org/extension/eesawazir/branchdeck)
+[![License: MIT](https://img.shields.io/github/license/eesawazir/branchdeck?label=License)](LICENSE)
+
 **Multi-Repo Branch Switcher.** Put every repo in your workspace on the right branch in two clicks.
 
 Monday: the client wants a fix on UAT. That's `frontend` on `uat`, `backend` on `uat`, and
