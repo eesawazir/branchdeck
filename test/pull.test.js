@@ -61,6 +61,35 @@ test("after a switch, fetches and offers Pull below the projects; Pull fast-forw
   assert.equal(h.branchOf(backend), "uat");
 });
 
+test("clicking the button updates the pull count after a pull made outside BranchDeck", async () => {
+  const { frontend } = setup();
+  teammatePush(frontend, "uat", 2);
+  await h.switchTo("UAT");
+  await h.run("refresh");
+  assert.equal(h.statusItem().text, "$(layers) UAT $(arrow-down)2");
+
+  // Pulled from Source Control or a terminal: HEAD doesn't change, so nothing refreshes the button.
+  h.git(frontend, "pull", "-q", "--ff-only");
+  assert.equal(h.statusItem().text, "$(layers) UAT $(arrow-down)2");
+
+  let menu;
+  h.ui.respond = (call) => {
+    if (call.kind !== "quickPick") return undefined;
+    menu = call.items;
+    // The button is already up to date while the menu is open.
+    assert.equal(h.statusItem().text, "$(layers) UAT");
+    return undefined;
+  };
+  await h.run("pick", { fromStatusBar: true });
+
+  assert.ok(menu, "the menu opened");
+  assert.equal(
+    menu.find((item) => item.action === "pull"),
+    undefined,
+  );
+  assert.equal(h.statusItem().text, "$(layers) UAT");
+});
+
 test("never offers to pull a repo that has diverged from origin", async () => {
   const { frontend } = setup();
   teammatePush(frontend, "uat", 1);

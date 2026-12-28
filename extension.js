@@ -367,7 +367,11 @@ async function refreshStatus() {
     return;
   }
 
-  const states = await readStates(cfg);
+  renderStatus(cfg, await readStates(cfg));
+}
+
+/** Show the repos' current project, commits to pull and protection on the status bar button. */
+function renderStatus(cfg, states) {
   updateHeadWatchers(Object.values(states));
 
   const current = matchProject(cfg.projects, states);
@@ -480,6 +484,9 @@ async function pickProject(options) {
   }
 
   const states = await readStates(cfg);
+  // A pull, fetch or commit made outside BranchDeck changes no file it watches, so the button
+  // can be out of date. The menu has just read the repos, so bring the button up to date too.
+  renderStatus(cfg, states);
   const current = matchProject(cfg.projects, states);
 
   const projectItems = Object.entries(cfg.projects).map(([name, branches]) => {
